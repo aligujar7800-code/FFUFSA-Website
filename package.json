@@ -1,0 +1,13 @@
+{
+  "name": "ffufsa-portfolio-website",
+  "version": "1.0.0",
+  "description": "FFUFSA AI Software Company Website",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
