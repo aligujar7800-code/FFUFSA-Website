@@ -1,13 +1,36 @@
 {
   "name": "ffufsa-portfolio-website",
   "version": "1.0.0",
-  "description": "FFUFSA AI Software Company Website",
+  "description": "FFUFSA AI Software Company Website & Business Systems Platform",
+  "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "dev:portal": "vite --config vite.portal.config.js",
+    "build:portal": "vite build --config vite.portal.config.js",
+    "build": "vite build --config vite.portal.config.js",
+    "db:init": "node server/db/init.js",
+    "db:migrate": "node server/scripts/migrate_from_ai_market_place.js"
   },
   "dependencies": {
-    "express": "^4.19.2"
+    "@kelviq/js-checkout": "^1.2.0",
+    "@kelviq/node-sdk": "^3.0.0-beta.1",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^4.21.2",
+    "http-proxy": "^1.18.1",
+    "jsonwebtoken": "^9.0.3",
+    "mysql2": "^3.24.2"
+  },
+  "devDependencies": {
+    "@kelviq/cli": "^0.5.0",
+    "@vitejs/plugin-react": "^6.0.3",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "react-router-dom": "^7.18.1",
+    "vite": "^8.1.1"
   }
 }

@@ -11,4 +11,4 @@ timeout /t 2 >nul
 
 echo Opening website in Google Chrome...
 :: Open Google Chrome directly
-start chrome http://localhost:3000
+start chrome http://localhost:3001
