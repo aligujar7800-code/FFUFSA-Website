@@ -1,10 +1,43 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
 const AuthContext = createContext(null);
+const USER_CACHE_KEY = 'ffufsa_user_cache_v1';
+
+function readCachedUser() {
+  try {
+    const raw = sessionStorage.getItem(USER_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(userObj) {
+  try {
+    if (userObj) {
+      sessionStorage.setItem(USER_CACHE_KEY, JSON.stringify(userObj));
+    } else {
+      sessionStorage.removeItem(USER_CACHE_KEY);
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith('ffufsa_access_cache_v1:')) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
+  const [user, setUserState] = useState(() => readCachedUser());
   const [loading, setLoading] = useState(true);
+
+  const setUser = useCallback((nextUser) => {
+    setUserState(nextUser);
+    writeCachedUser(nextUser);
+  }, []);
 
   const refreshUser = useCallback(async () => {
     try {

@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 export default function PortalNavbar() {
-  const { user, logout } = useAuth();
+  const { user, loading: authLoading, logout } = useAuth();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -117,6 +117,8 @@ export default function PortalNavbar() {
                 </div>
               )}
             </div>
+          ) : authLoading ? (
+            <div style={{ width: 140, height: 38 }} aria-hidden="true" />
           ) : (
             <>
               <Link to="/login" className="portal-btn" style={{ padding: '8px 16px' }}>

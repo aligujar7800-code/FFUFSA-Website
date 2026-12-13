@@ -10,8 +10,27 @@ import {
   matchProductsByRequirement,
 } from '../data/productsCatalog';
 
+function readCachedAccess(userId) {
+  if (!userId) return null;
+  try {
+    const raw = sessionStorage.getItem(`ffufsa_access_cache_v1:${userId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedAccess(userId, tools) {
+  if (!userId || !tools) return;
+  try {
+    sessionStorage.setItem(`ffufsa_access_cache_v1:${userId}`, JSON.stringify(tools));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function ProductsCatalog() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -20,20 +39,44 @@ export default function ProductsCatalog() {
 
   const [requirementQuery, setRequirementQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [accessMap, setAccessMap] = useState({});
+  const [accessMap, setAccessMap] = useState(() => readCachedAccess(user?.id) || {});
+  const [accessResolved, setAccessResolved] = useState(() => Boolean(readCachedAccess(user?.id)));
   const [checkoutProduct, setCheckoutProduct] = useState(null);
 
   useEffect(() => {
     if (!user) {
       setAccessMap({});
+      if (!authLoading) setAccessResolved(true);
       return;
     }
+
+    const cached = readCachedAccess(user.id);
+    if (cached) {
+      setAccessMap(cached);
+      setAccessResolved(true);
+    } else {
+      setAccessResolved(false);
+    }
+
+    let cancelled = false;
     fetchMyKelviqAccess()
       .then((res) => {
-        if (res?.tools) setAccessMap(res.tools);
+        if (!cancelled && res?.tools) {
+          setAccessMap(res.tools);
+          writeCachedAccess(user.id, res.tools);
+        }
       })
-      .catch(() => null);
-  }, [user]);
+      .catch(() => null)
+      .finally(() => {
+        if (!cancelled) setAccessResolved(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, authLoading]);
+
+  const isCheckingAccess = (!user && authLoading) || (Boolean(user) && !accessResolved);
 
   const displayedItems = useMemo(() => {
     const categoryFiltered = selectedCategory === 'all'
@@ -349,7 +392,16 @@ export default function ProductsCatalog() {
                       </div>
 
                       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                        {isActive ? (
+                        {isCheckingAccess ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="portal-btn"
+                            style={{ opacity: 0.65, cursor: 'default', minWidth: 180 }}
+                          >
+                            Checking status...
+                          </button>
+                        ) : isActive ? (
                           <a
                             href={product.launchUrl}
                             target="_blank"
@@ -391,7 +443,12 @@ export default function ProductsCatalog() {
           userEmail={user.email}
           onSuccess={() => {
             fetchMyKelviqAccess()
-              .then((res) => { if (res?.tools) setAccessMap(res.tools); })
+              .then((res) => {
+                if (res?.tools) {
+                  setAccessMap(res.tools);
+                  if (user?.id) writeCachedAccess(user.id, res.tools);
+                }
+              })
               .catch(() => null);
           }}
         />
