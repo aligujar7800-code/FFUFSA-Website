@@ -180,6 +180,7 @@ app.use('/portal-assets', express.static(path.join(portalDistPath, 'portal-asset
 
 const PORTAL_ROUTES = [
   '/products',
+  '/products/:productId',
   '/dashboard',
   '/checkout',
   '/login',

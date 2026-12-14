@@ -1,0 +1,165 @@
+html:has(.product-loader[open]) { overflow: hidden; }
+
+/* Let the page's own entrance start as the cover opens. */
+body:has(.product-loader[open]:not(.revealing)) :is(.catalog, .product-detail) * {
+  animation-play-state: paused;
+}
+
+.product-loader {
+  --size: clamp(160px, 15vw, 280px);
+  --fast-out: cubic-bezier(.16, 1, .3, 1);
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: none;
+  color: #111;
+  background: transparent;
+  font: 12px/1.5 var(--font-mono);
+  text-transform: uppercase;
+  outline: none;
+}
+
+.product-loader::backdrop { background: transparent; }
+.loader-intro { background: #c8c8c8; animation: loader-fade .7s 4.75s linear forwards; }
+
+.loader-frame {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--size);
+  height: var(--size);
+  transform: translate(-50%, -50%);
+  perspective: 800px;
+}
+.loader-intro .loader-frame { margin-top: -18px; }
+.loader-frame svg, .loader-panel { position: absolute; inset: 0; width: 100%; height: 100%; }
+.loader-frame i {
+  --x: 1;
+  --y: 1;
+  --spin: 1;
+  --radius: calc(var(--size) / 2 + 6px);
+  position: absolute;
+  z-index: 1;
+  top: calc(50% - 6.5px);
+  left: calc(50% - 6.5px);
+  width: 13px;
+  height: 13px;
+  background: linear-gradient(#555 0 0) center / 1px 100% no-repeat,
+              linear-gradient(#555 0 0) center / 100% 1px no-repeat;
+  translate: calc(var(--x) * var(--radius)) calc(var(--y) * var(--radius));
+}
+.loader-frame .tl, .loader-frame .bl { --x: -1; }
+.loader-frame .tl, .loader-frame .tr { --y: -1; }
+.loader-frame .tr, .loader-frame .bl { --spin: -1; }
+.loader-intro i {
+  animation: loader-converge .9s var(--fast-out),
+             loader-spread .6s .9s cubic-bezier(.34, 1.56, .64, 1),
+             loader-spin 1s calc(1.65s + var(--index) * .5s) linear infinite,
+             loader-release .9s 3.85s ease-in-out forwards;
+}
+.loader-panel {
+  border: 1px solid #0000000f;
+  animation: loader-grow .6s .9s var(--fast-out) backwards,
+             loader-expand .9s 3.85s cubic-bezier(.65,0,.35,1) forwards;
+}
+.loader-outline {
+  stroke: #434343;
+  fill: none;
+  stroke-dasharray: 1;
+  animation: loader-draw 2s 1.65s linear backwards, loader-fade .2s 3.65s forwards;
+}
+.loader-part {
+  transform-origin: 52% 52%;
+  animation: loader-assemble .7s var(--start) cubic-bezier(.34,1.56,.64,1) backwards,
+             loader-break .5s var(--end) ease-in forwards;
+}
+.loader-part.part-0 { --start: 1.2s; --end: 3.95s; --tilt: rotateY(60deg) rotateZ(-32deg); --exit: 120px 0; --clip: inset(100% 0 0); }
+.loader-part.part-1 { --start: 1.4s; --end: 3.85s; --tilt: rotateX(-50deg) rotateZ(-24deg); --exit: 0 80px; --clip: inset(0 100% 0 0); }
+.loader-part.part-2 { --start: 1s; --end: 4.05s; --tilt: rotateY(-60deg) rotateZ(28deg); --exit: -120px 0; --clip: inset(0 0 100%); }
+.loader-fill { animation: loader-ink 2s 1.65s linear backwards; }
+.loader-words, .loader-counter {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  white-space: nowrap;
+  animation: loader-fade .4s 3.85s forwards;
+}
+.loader-words { top: calc(50% + var(--size) / 2 + 10px); }
+.loader-words span { animation: loader-word .5s 1.65s var(--fast-out) backwards; }
+.loader-words span + span::before { content: '·'; margin: 0 8px; color: #0006; }
+.loader-words span:nth-child(2) { animation-delay: 1.75s; }
+.loader-words span:nth-child(3) { animation-delay: 1.85s; }
+.loader-counter {
+  height: 16px;
+  line-height: 16px;
+  bottom: min(8vh, 76px);
+  overflow: hidden;
+  color: #434343;
+}
+.loader-counter span {
+  width: 1ch;
+  word-break: break-all;
+  white-space: normal;
+  animation: loader-count 2s 1.65s linear both;
+}
+.loader-counter span:nth-child(2) { --travel: -160px; }
+.loader-counter span:last-child { --travel: -160px; animation-duration: calc(2s / 3); animation-iteration-count: 3; }
+
+/* Shorter belt transition between portal routes. */
+.loader-sweep[open] { display: flex; flex-direction: column; animation: loader-fade .15s 1.45s forwards; }
+.loader-belt {
+  background: #c8c8c8;
+  flex: 1;
+  margin-bottom: -1px;
+  animation: loader-belt .5s calc(var(--index) * 38ms) var(--fast-out) backwards,
+             loader-belt .42s calc(840ms + (9 - var(--index)) * 38ms) ease-out reverse forwards;
+}
+.loader-sweep i { animation: loader-corners .84s var(--fast-out) backwards, loader-corners .76s .84s ease-out reverse forwards; }
+.loader-frame > span {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  animation: loader-label 1.6s both;
+}
+
+@keyframes loader-converge {
+  from { translate: calc(var(--x) * (50vw - 60px)) calc(var(--y) * (50dvh - 60px) + 18px); rotate: calc(var(--spin) * 720deg); }
+  to { translate: 0; rotate: 0deg; }
+}
+@keyframes loader-spread { from { translate: 0; rotate: calc(var(--spin) * 1080deg); } }
+@keyframes loader-spin { to { rotate: 360deg; } }
+@keyframes loader-release {
+  to { translate: calc(var(--x) * 51vw) calc(var(--y) * 51dvh + 18px); opacity: 0; }
+}
+@keyframes loader-expand {
+  from { background: #d2d2d2; }
+  to { width: 100vw; height: 100dvh; left: calc(50% - 50vw); top: calc(50% - 50dvh + 18px); background: black; }
+}
+@keyframes loader-assemble { from { transform: var(--tilt) scale(.15); opacity: 0; } }
+@keyframes loader-break { to { transform: var(--tilt) scale(1.5); translate: var(--exit); opacity: 0; } }
+@keyframes loader-ink { from { clip-path: var(--clip); } to { clip-path: inset(0); } }
+@keyframes loader-count { from { opacity: 0; } 1% { opacity: 1; } to { translate: 0 var(--travel, -16px); } }
+@keyframes loader-word { from { translate: 0 6px; opacity: 0; } }
+@keyframes loader-grow { from { transform: scale(0); } }
+@keyframes loader-draw { from { stroke-dashoffset: 1; } }
+@keyframes loader-fade { to { opacity: 0; } }
+@keyframes loader-belt { from { transform: scaleY(0); } to { transform: scaleY(1.02); } }
+@keyframes loader-corners {
+  from { translate: calc(var(--x) * (50vw - 40px)) calc(var(--y) * (50dvh - 40px)); rotate: calc(var(--spin) * 720deg); }
+}
+@keyframes loader-label {
+  0% { opacity: 0; translate: 0 100px; }
+  45%, 55% { opacity: 1; translate: 0; }
+  100% { opacity: 0; translate: 0 -100px; }
+}
+
+@media (max-height: 365px) {
+  .product-loader { --size: 36vh; }
+}

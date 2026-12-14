@@ -18,7 +18,7 @@ export default function PortalNavbar() {
           <a href="/">Home</a>
           <a href="/work">Work</a>
           <a href="/services">Services</a>
-          <Link to="/products" className={location.pathname === '/products' ? 'is-active' : ''}>
+          <Link to="/products" className={location.pathname.startsWith('/products') ? 'is-active' : ''}>
             Products
           </Link>
           {user && (

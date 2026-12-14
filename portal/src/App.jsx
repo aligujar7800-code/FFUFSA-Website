@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import PortalNavbar from './components/PortalNavbar';
+import ProductLoader from './components/ProductLoader';
 import ProductsCatalog from './pages/ProductsCatalog';
 import Dashboard from './pages/Dashboard';
 import Checkout from './pages/Checkout';
@@ -15,11 +16,12 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <ProductLoader />
         <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: '#040508' }}>
           <PortalNavbar />
           <div style={{ flex: 1 }}>
             <Routes>
-              <Route path="/products" element={<ProductsCatalog />} />
+              <Route path="/products/:productId?" element={<ProductsCatalog />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/checkout" element={<Checkout />} />
               <Route path="/login" element={<LogIn />} />
