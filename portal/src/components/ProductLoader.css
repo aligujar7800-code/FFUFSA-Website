@@ -1,7 +1,7 @@
 html:has(.product-loader[open]) { overflow: hidden; }
 
 /* Let the page's own entrance start as the cover opens. */
-body:has(.product-loader[open]:not(.revealing)) :is(.catalog, .product-detail) * {
+body:has(.product-loader[open]:not(.revealing)) :is(.catalog, .catalog-page, .product-detail, .pdetail-page) * {
   animation-play-state: paused;
 }
 
@@ -112,21 +112,21 @@ body:has(.product-loader[open]:not(.revealing)) :is(.catalog, .product-detail) *
 .loader-counter span:nth-child(2) { --travel: -160px; }
 .loader-counter span:last-child { --travel: -160px; animation-duration: calc(2s / 3); animation-iteration-count: 3; }
 
-/* Shorter belt transition between portal routes. */
-.loader-sweep[open] { display: flex; flex-direction: column; animation: loader-fade .15s 1.45s forwards; }
+/* Shorter belt transition between portal routes (60ms solid hold at 840–900ms for seamless route swap). */
+.loader-sweep[open] { display: flex; flex-direction: column; animation: loader-fade .15s 1.52s forwards; }
 .loader-belt {
   background: #c8c8c8;
   flex: 1;
   margin-bottom: -1px;
   animation: loader-belt .5s calc(var(--index) * 38ms) var(--fast-out) backwards,
-             loader-belt .42s calc(840ms + (9 - var(--index)) * 38ms) ease-out reverse forwards;
+             loader-belt .42s calc(900ms + (9 - var(--index)) * 38ms) ease-out reverse forwards;
 }
-.loader-sweep i { animation: loader-corners .84s var(--fast-out) backwards, loader-corners .76s .84s ease-out reverse forwards; }
+.loader-sweep i { animation: loader-corners .84s var(--fast-out) backwards, loader-corners .76s .90s ease-out reverse forwards; }
 .loader-frame > span {
   display: grid;
   height: 100%;
   place-items: center;
-  animation: loader-label 1.6s both;
+  animation: loader-label 1.66s both;
 }
 
 @keyframes loader-converge {

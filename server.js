@@ -14,6 +14,7 @@ import kelviqRouter, { kelviqWebhookHandler } from './server/routes/kelviq.js';
 import timeMachineRouter from './server/routes/timeMachine.js';
 import upgradeRouter from './server/routes/upgrade.js';
 import desktopCancelRouter from './server/routes/desktopCancel.js';
+import demoRouter, { startDemoResetScheduler } from './server/routes/demo.js';
 import { startSubscriptionChecker } from './server/services/subscriptionChecker.js';
 import { startTimeMachineScheduler } from './server/services/timeMachineService.js';
 
@@ -157,6 +158,7 @@ app.use('/api/kelviq', kelviqRouter);
 app.use('/api/time-machine', timeMachineRouter);
 app.use('/api/upgrade', upgradeRouter);
 app.use('/api/subscriptions', desktopCancelRouter);
+app.use('/api/demo', demoRouter);
 
 app.post('/api/tenant/export-sqlite', async (req, res) => {
   try {
@@ -327,6 +329,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   });
   startSubscriptionChecker();
   startTimeMachineScheduler();
+  startDemoResetScheduler();
 });
 
 server.keepAliveTimeout = 65000;

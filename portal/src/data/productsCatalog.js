@@ -6,40 +6,62 @@ export const BUSINESS_PRODUCTS = [
     productIdentifier: 'storedude-cloud',
     name: 'StoreDude Cloud POS & ERP',
     shortName: 'StoreDude',
+    referenceName: 'Wholesale Management System',
+    shortDesc: 'POS billing, multi-branch stock & Khata credit ledger.',
+    image: '/images/products/storedude.png',
     intro: 'Ring up sales, track stock across branches and see what each customer owes. Built for retail counters and wholesale stores.',
     workflows: [
       ['At the checkout counter', 'Scan a barcode, record cash or add the balance to a customer’s Khata. Print an 80 mm receipt in Urdu or English.'],
       ['When stock arrives', 'Record each lot with its cost and expiry date. Track stock by branch and convert between purchase and sale units.'],
       ['At the end of the day', 'Review branch sales in the central dashboard, check the cash book and reconcile supplier payments with the general ledger.'],
     ],
-    category: 'Retail & Wholesale',
+    category: 'Wholesale & Retail',
     categoryKey: 'retail',
-    badge: 'Retail POS · Free Desktop + Cloud',
+    badge: 'Wholesale & Retail',
     priceUsd: 11,
     approxPkr: 3000,
     billingLabel: 'per month',
     dbLabel: 'storedude_user<id>',
     launchUrl: 'https://storedude.ffufsa.com',
     businessPlaceholder: 'e.g. Al-Madina Superstore',
-    tagline: '100% Free offline desktop POS or real-time multi-branch retail & wholesale cloud ERP.',
+    tagline: 'Multi-branch retail & wholesale cloud POS and accounting ERP.',
     description:
       'Built for retail stores, supermarkets, electronics shops, hardware dealers, and wholesale distributors. Includes FIFO lot costing, customer Khata credit ledgers, barcode scanning, bilingual Urdu/English thermal receipts, double-entry GAAP accounting, and 30-day Time Machine backups.',
     problemSolved:
       'Eliminates slow manual registers, multi-branch stock mismatches, unverified credit (Khata), and lost profit margins.',
     highlights: [
+      'Isolated cloud database (storedude_user<id>)',
       'Multi-branch real-time inventory sync & central web dashboard',
       'FIFO batch costing, stock expiry alerts & unit conversions',
-      'Double-entry general ledger, Cash Book & supplier payables',
       'Customer Khata credit ledger & Urdu/English 80mm thermal receipts',
-      '30-day Time Machine database restore & 1-click JSON export',
+      'Double-entry general ledger, Cash Book & 30-day Time Machine backups',
     ],
     offlineNote:
-      'Need single-PC billing with zero internet? StoreDude Desktop Edition also runs 100% offline locally at zero monthly cost.',
+      'Need single-PC billing with zero internet? StoreDude Desktop Edition also runs offline locally at zero monthly cost.',
+    plans: [
+      {
+        id: 'standard',
+        name: 'Standard',
+        tag: 'Cloud Access',
+        planIdentifier: 'storedude-pro',
+        priceUsd: 11,
+        approxPkr: 3000,
+        billingLabel: 'per month',
+        features: [
+          'Isolated cloud database (storedude_user<id>)',
+          'Multi-branch real-time inventory sync & FIFO batch costing',
+          'Customer Khata credit ledger & Urdu/English 80mm receipts',
+          'Double-entry general ledger, Cash Book & supplier payables',
+          '30-day Time Machine backups & 1-click data export',
+        ],
+      },
+    ],
     keywords: [
       'retail', 'pos', 'point of sale', 'shop', 'store', 'supermarket', 'mart', 'grocery', 'kirana',
-      'wholesale', 'distribution', 'warehouse', 'inventory', 'stock', 'barcode', 'receipt', 'thermal',
-      'khata', 'credit', 'ledger', 'accounting', 'gaap', 'fifo', 'multi branch', 'branch', 'offline',
-      'desktop', 'electronics', 'hardware', 'garments', 'cosmetics', 'billing', 'invoice', 'cashbook',
+      'wholesale', 'wholesale management', 'distribution', 'warehouse', 'inventory', 'stock', 'barcode',
+      'receipt', 'thermal', 'khata', 'credit', 'ledger', 'accounting', 'gaap', 'fifo', 'multi branch',
+      'branch', 'offline', 'desktop', 'electronics', 'hardware', 'garments', 'cosmetics', 'billing',
+      'invoice', 'cashbook',
     ],
   },
   {
@@ -49,15 +71,18 @@ export const BUSINESS_PRODUCTS = [
     productIdentifier: 'nextchef-cloud',
     name: 'NextChef Cloud OMS & KDS',
     shortName: 'NextChef',
+    referenceName: 'Restaurant Management System',
+    shortDesc: 'Dine-in tables, live kitchen display & rider dispatch.',
+    image: '/images/products/nextchef.png',
     intro: 'Send orders from the counter to the kitchen, follow prep times and coordinate deliveries from one restaurant workspace.',
     workflows: [
       ['Take the order', 'Assign tables to waiters, split bills for a group or add a takeaway order to the queue.'],
-      ['Run the kitchen', 'Send tickets straight to the kitchen display. Color-coded timers help the team spot orders that have been waiting the longest.'],
+      ['Run the kitchen', 'Send tickets straight to the kitchen display. Live timers help the team spot orders that have been waiting the longest.'],
       ['Hand off to a rider', 'Assign a delivery rider, track trip time and send customers automatic order updates on WhatsApp.'],
     ],
-    category: 'Restaurant & Hospitality',
+    category: 'Restaurant',
     categoryKey: 'restaurant',
-    badge: 'Restaurant OMS · Live KDS',
+    badge: 'Restaurant',
     priceUsd: 18,
     approxPkr: 5000,
     billingLabel: 'per month',
@@ -70,16 +95,35 @@ export const BUSINESS_PRODUCTS = [
     problemSolved:
       'Stops missed kitchen tickets, slow dine-in table turnover, delivery rider delays, and manual order errors.',
     highlights: [
-      'Live Kitchen Display System (KDS) with color-coded prep timers',
+      'Isolated cloud database (nextchef_user<id>)',
+      'Live Kitchen Display System (KDS) with live prep timers',
       'Interactive dine-in table map, waiter assignment & split bills',
       'Takeaway queue & delivery rider dispatch with trip timing',
-      'Automated customer WhatsApp order alerts & 80mm KOT/receipts',
-      'Isolated tenant MySQL database + 30-day Time Machine recovery',
+      'Automated customer WhatsApp alerts, 80mm KOTs & 30-day Time Machine',
+    ],
+    plans: [
+      {
+        id: 'standard',
+        name: 'Standard',
+        tag: 'Cloud Access',
+        planIdentifier: 'nextchef-pro',
+        priceUsd: 18,
+        approxPkr: 5000,
+        billingLabel: 'per month',
+        features: [
+          'Isolated cloud database (nextchef_user<id>)',
+          'Live Kitchen Display System (KDS) with prep timers',
+          'Interactive dine-in table map, waiter assignment & split bills',
+          'Takeaway queue & delivery rider dispatch tracking',
+          'Automated WhatsApp updates, 80mm KOTs & 30-day Time Machine',
+        ],
+      },
     ],
     keywords: [
-      'restaurant', 'cafe', 'coffee', 'fast food', 'burger', 'pizza', 'bakery', 'kitchen', 'cloud kitchen',
-      'ghost kitchen', 'kds', 'kitchen display', 'kot', 'dine in', 'table', 'waiter', 'takeaway',
-      'delivery', 'rider', 'dispatch', 'whatsapp', 'food', 'hospitality', 'catering', 'menu', 'pos', 'order',
+      'restaurant', 'restaurant management', 'cafe', 'coffee', 'fast food', 'burger', 'pizza', 'bakery',
+      'kitchen', 'cloud kitchen', 'ghost kitchen', 'kds', 'kitchen display', 'kot', 'dine in', 'table',
+      'waiter', 'takeaway', 'delivery', 'rider', 'dispatch', 'whatsapp', 'food', 'hospitality', 'catering',
+      'menu', 'pos', 'order',
     ],
   },
   {
@@ -89,15 +133,18 @@ export const BUSINESS_PRODUCTS = [
     productIdentifier: 'smartbiz-pharma',
     name: 'SmartBiz Pharma ERP & FBR POS',
     shortName: 'SmartBiz Pharma',
+    referenceName: 'Pharmacy Management System',
+    shortDesc: 'FIFO batch expiry radar & FBR fiscal invoicing.',
+    image: '/images/products/pharma.svg',
     intro: 'Track medicine batches, spot upcoming expiries and issue FBR invoices at the pharmacy counter.',
     workflows: [
       ['Receive and track batches', 'Record stock by lot and monitor expiry windows at 90, 60 and 30 days. See which batches need attention first.'],
       ['Sell by pack, strip or tablet', 'Bill for the quantity sold, including loose tablets. Track remaining stock by batch and maintain Schedule-G registers.'],
       ['Issue a fiscal receipt', 'Submit the sale to FBR and print the returned QR code on the customer’s invoice.'],
     ],
-    category: 'Pharmacy & Clinical',
+    category: 'Pharmacy',
     categoryKey: 'pharmacy',
-    badge: 'Clinical Pharmacy · FBR POS',
+    badge: 'Pharmacy',
     priceUsd: 11,
     approxPkr: 3000,
     billingLabel: 'per month',
@@ -110,16 +157,35 @@ export const BUSINESS_PRODUCTS = [
     problemSolved:
       'Prevents expired medicine losses, regulatory compliance gaps, narcotics audit errors, and manual FBR invoice submission.',
     highlights: [
+      'Isolated clinical database (pharma_user<id>)',
       'Automated FIFO batch expiry tracking & 90/60/30-day expiry radar',
       'Live FBR fiscal invoice submission with instant QR code printing',
       'Fractional billing across loose tablets, strips, boxes & packs',
-      'Controlled Schedule-G narcotics register & drug-interaction alerts',
-      'Isolated clinical database + 30-day Time Machine backup',
+      'Schedule-G narcotics register, drug checks & 30-day Time Machine',
+    ],
+    plans: [
+      {
+        id: 'standard',
+        name: 'Standard',
+        tag: 'Cloud Access',
+        planIdentifier: 'pharma-pro',
+        priceUsd: 11,
+        approxPkr: 3000,
+        billingLabel: 'per month',
+        features: [
+          'Isolated clinical database (pharma_user<id>)',
+          'Automated FIFO batch rotation & 90/60/30-day expiry radar',
+          'Live FBR fiscal invoice submission with QR printing',
+          'Fractional billing across loose tablets, strips & boxes',
+          'Schedule-G register, interaction checks & 30-day Time Machine',
+        ],
+      },
     ],
     keywords: [
-      'pharmacy', 'medical', 'medical store', 'chemist', 'medicine', 'drug', 'clinical', 'hospital',
-      'dispensary', 'clinic', 'healthcare', 'fbr', 'fiscal', 'qr', 'tax', 'expiry', 'batch', 'lot',
-      'tablet', 'strip', 'pack', 'narcotics', 'schedule g', 'prescription', 'interaction', 'pos', 'erp',
+      'pharmacy', 'pharmacy management', 'medical', 'medical store', 'chemist', 'medicine', 'drug',
+      'clinical', 'hospital', 'dispensary', 'clinic', 'healthcare', 'fbr', 'fiscal', 'qr', 'tax',
+      'expiry', 'batch', 'lot', 'tablet', 'strip', 'pack', 'narcotics', 'schedule g', 'prescription',
+      'interaction', 'pos', 'erp',
     ],
   },
   {
@@ -129,15 +195,18 @@ export const BUSINESS_PRODUCTS = [
     productIdentifier: 'weavemaster-erp',
     name: 'WeaveMaster Textile Cloud ERP',
     shortName: 'WeaveMaster',
+    referenceName: 'Textile & Weaving Management System',
+    shortDesc: 'Loom efficiency, beam sizing & mill accounting.',
+    image: '/images/products/weaving.png',
     intro: 'Follow yarn from purchase to fabric dispatch. See how each loom performs and keep mill accounts tied to production.',
     workflows: [
       ['Prepare the yarn', 'Track yarn purchases and stock through warping and sizing. Allocate beams to looms before the shift starts.'],
       ['Compare loom shifts', 'Review RPM, pick counts and efficiency by shift to identify looms that need attention.'],
       ['Inspect and dispatch fabric', 'Record grey fabric inspections by Than, check tare weights and prepare Paki Parchi slips for dispatch.'],
     ],
-    category: 'Textile & Manufacturing',
+    category: 'Textile & Weaving',
     categoryKey: 'textile',
-    badge: 'Manufacturing ERP · Isolated Schema',
+    badge: 'Textile & Weaving',
     priceUsd: 54,
     approxPkr: 15000,
     billingLabel: 'per month',
@@ -150,34 +219,45 @@ export const BUSINESS_PRODUCTS = [
     problemSolved:
       'Eliminates loom downtime blind spots, yarn shrinkage discrepancies, beam inventory chaos, and manual Paki Parchi ledgers.',
     highlights: [
+      'Dedicated isolated mill database (weavemaster_user<id>)',
       'Shift-by-shift loom shed RPM, pick counter & efficiency analytics',
       'Yarn inventory, warping, sizing sets & beam allocation tracking',
       'Than-wise grey fabric inspection, tare audits & Paki Parchi dispatch',
-      'Full chart of accounts, party ledgers & factory payroll integration',
-      'Dedicated isolated MySQL schema + 30-day Time Machine recovery',
+      'Full chart of accounts, party ledgers & 30-day Time Machine backups',
+    ],
+    plans: [
+      {
+        id: 'standard',
+        name: 'Standard',
+        tag: 'Cloud Access',
+        planIdentifier: 'weavemaster-pro',
+        priceUsd: 54,
+        approxPkr: 15000,
+        billingLabel: 'per month',
+        features: [
+          'Dedicated isolated mill database (weavemaster_user<id>)',
+          'Shift-by-shift loom RPM, pick counts & efficiency analytics',
+          'Yarn inventory, warping, sizing sets & beam allocation',
+          'Than-wise grey fabric inspection, tare audits & Paki Parchi',
+          'Chart of accounts, party ledgers & 30-day Time Machine backups',
+        ],
+      },
     ],
     keywords: [
-      'textile', 'weaving', 'loom', 'looms', 'shed', 'yarn', 'fabric', 'grey fabric', 'mill', 'mills',
-      'factory', 'manufacturing', 'production', 'sizing', 'warping', 'beam', 'than', 'parchi', 'paki parchi',
-      'pick', 'rpm', 'efficiency', 'tare', 'godown', 'industrial', 'erp', 'spinning', 'cotton',
+      'textile', 'weaving', 'weaving management', 'loom', 'looms', 'shed', 'yarn', 'fabric', 'grey fabric',
+      'mill', 'mills', 'factory', 'manufacturing', 'production', 'sizing', 'warping', 'beam', 'than',
+      'parchi', 'paki parchi', 'pick', 'rpm', 'efficiency', 'tare', 'godown', 'industrial', 'erp',
+      'spinning', 'cotton',
     ],
   },
 ];
 
-export const REQUIREMENT_PROMPTS = [
-  'Retail shop POS & inventory',
-  'Pharmacy FBR & expiry tracking',
-  'Restaurant kitchen display & riders',
-  'Textile mill looms & yarn ERP',
-  'Multi-branch cloud accounting',
-];
-
 export const PRODUCT_CATEGORIES = [
   { key: 'all', label: 'All Systems' },
-  { key: 'retail', label: 'Retail & Wholesale' },
-  { key: 'restaurant', label: 'Restaurant & KDS' },
-  { key: 'pharmacy', label: 'Pharmacy & Clinical' },
-  { key: 'textile', label: 'Textile & Manufacturing' },
+  { key: 'retail', label: 'Wholesale & Retail' },
+  { key: 'restaurant', label: 'Restaurant' },
+  { key: 'pharmacy', label: 'Pharmacy' },
+  { key: 'textile', label: 'Textile & Weaving' },
 ];
 
 export function matchProductsByRequirement(query, products = BUSINESS_PRODUCTS) {
@@ -195,8 +275,8 @@ export function matchProductsByRequirement(query, products = BUSINESS_PRODUCTS) 
     .map((product) => {
       let score = 0;
       const matchedSet = new Set();
-      const haystackTitle = `${product.name} ${product.shortName} ${product.category}`.toLowerCase();
-      const haystackDesc = `${product.tagline} ${product.description} ${product.problemSolved} ${product.highlights.join(' ')}`.toLowerCase();
+      const haystackTitle = `${product.name} ${product.shortName} ${product.referenceName} ${product.category}`.toLowerCase();
+      const haystackDesc = `${product.shortDesc} ${product.tagline} ${product.description} ${product.problemSolved} ${product.highlights.join(' ')}`.toLowerCase();
       const keywords = product.keywords;
 
       if (haystackTitle.includes(clean)) {

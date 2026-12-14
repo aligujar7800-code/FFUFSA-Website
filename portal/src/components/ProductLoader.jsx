@@ -4,28 +4,56 @@ import { BUSINESS_PRODUCTS } from '../data/productsCatalog';
 import mark from './loaderMark';
 import './ProductLoader.css';
 
-function LoaderScreen({ label, initial }) {
+function LoaderScreen({ label, initial, onCovered, onDone }) {
   const dialog = useRef(null);
   const [intro] = useState(initial);
   const [done, setDone] = useState(false);
+  const coveredFired = useRef(false);
+  const onCoveredRef = useRef(onCovered);
+  const onDoneRef = useRef(onDone);
+  onCoveredRef.current = onCovered;
+  onDoneRef.current = onDone;
 
   useLayoutEffect(() => {
     if (done) return;
     const screen = dialog.current;
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const finish = () => setDone(true);
+    const triggerCovered = () => {
+      if (coveredFired.current) return;
+      coveredFired.current = true;
+      if (typeof onCoveredRef.current === 'function') {
+        onCoveredRef.current();
+      }
+    };
+    const finish = () => {
+      triggerCovered();
+      setDone(true);
+      if (typeof onDoneRef.current === 'function') {
+        onDoneRef.current();
+      }
+    };
     if (motion.matches || !screen.showModal) {
       finish();
       return;
     }
     screen.showModal();
     motion.addEventListener('change', finish);
+
+    // For route sweep transitions, swap the underlying page right when all 10 belts cover 100% of the screen.
+    let coverTimer = null;
+    if (!intro) {
+      coverTimer = window.setTimeout(triggerCovered, 850);
+    } else {
+      triggerCovered();
+    }
+
     // Release the page even if animation events are disabled or interrupted.
-    const fallback = window.setTimeout(finish, intro ? 6000 : 2100);
+    const fallback = window.setTimeout(finish, intro ? 6000 : 2200);
     return () => {
+      if (coverTimer) window.clearTimeout(coverTimer);
       window.clearTimeout(fallback);
       motion.removeEventListener('change', finish);
-      screen.close();
+      if (screen.open) screen.close();
     };
   }, [done, intro]);
 
@@ -35,7 +63,14 @@ function LoaderScreen({ label, initial }) {
       ref={dialog}
       className={`product-loader ${intro ? 'loader-intro' : 'loader-sweep'}`}
       aria-label={`Loading ${label}`}
-      onCancel={() => setDone(true)}
+      onCancel={() => {
+        if (!coveredFired.current && typeof onCoveredRef.current === 'function') {
+          coveredFired.current = true;
+          onCoveredRef.current();
+        }
+        setDone(true);
+        if (typeof onDoneRef.current === 'function') onDoneRef.current();
+      }}
       onAnimationStart={event => {
         if (event.animationName === 'loader-fade' && event.target === event.currentTarget) {
           event.currentTarget.classList.add('revealing');
@@ -43,7 +78,14 @@ function LoaderScreen({ label, initial }) {
       }}
       onAnimationEnd={event => {
         if (event.animationName === 'loader-belt') event.currentTarget.classList.add('revealing');
-        if (event.target === event.currentTarget) setDone(true);
+        if (event.target === event.currentTarget) {
+          if (!coveredFired.current && typeof onCoveredRef.current === 'function') {
+            coveredFired.current = true;
+            onCoveredRef.current();
+          }
+          setDone(true);
+          if (typeof onDoneRef.current === 'function') onDoneRef.current();
+        }
       }}
     >
       {!intro && Array.from({ length: 10 }, (_, i) => (
@@ -82,7 +124,7 @@ function LoaderScreen({ label, initial }) {
   );
 }
 
-export default function ProductLoader() {
+export default function ProductLoader({ onCovered, onDone }) {
   const { pathname } = useLocation();
   const match = useMatch('/products/:productId?');
   const initialPage = useRef(true);
@@ -91,5 +133,13 @@ export default function ProductLoader() {
   const { productId } = match.params;
   const item = BUSINESS_PRODUCTS.find(product => product.id === productId);
   if (productId && !item) return null;
-  return <LoaderScreen key={pathname} label={item?.shortName || 'Products'} initial={initialPage.current} />;
+  return (
+    <LoaderScreen
+      key={pathname}
+      label={item?.shortName || 'Products'}
+      initial={initialPage.current}
+      onCovered={onCovered}
+      onDone={onDone}
+    />
+  );
 }
