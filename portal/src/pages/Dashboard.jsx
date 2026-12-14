@@ -3,30 +3,35 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import TimeMachineModal from '../components/TimeMachineModal';
 import { openKelviqPortal, startKelviqCheckout } from '../utils/kelviqCheckout';
+import './Dashboard.css';
 
 const TOOL_META = {
   storedude: {
     planIdentifier: 'storedude-pro',
     priceUsd: 11,
-    label: 'StoreDude POS',
+    label: 'StoreDude',
+    image: '/images/products/storedude.png',
     launchUrl: 'https://storedude.ffufsa.com',
   },
   nextchef: {
     planIdentifier: 'nextchef-pro',
     priceUsd: 18,
-    label: 'NextChef Cloud',
+    label: 'NextChef',
+    image: '/images/products/nextchef.png',
     launchUrl: 'https://nextchef.ffufsa.com',
   },
   pharma: {
     planIdentifier: 'pharma-pro',
     priceUsd: 11,
     label: 'SmartBiz Pharma',
+    image: '/images/products/pharma.svg',
     launchUrl: 'https://pharma.ffufsa.com',
   },
   weaving: {
     planIdentifier: 'weavemaster-pro',
     priceUsd: 54,
-    label: 'WeaveMaster ERP',
+    label: 'WeaveMaster',
+    image: '/images/products/weaving.png',
     launchUrl: 'https://weaving.ffufsa.com',
   },
 };
@@ -37,12 +42,27 @@ export default function Dashboard() {
 
   const [loading, setLoading] = useState(true);
   const [tools, setTools] = useState([]);
+  const [openMenuKey, setOpenMenuKey] = useState(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [renewingTool, setRenewingTool] = useState('');
   const [timeMachineOpen, setTimeMachineOpen] = useState(false);
   const [activeDbForTimeMachine, setActiveDbForTimeMachine] = useState('');
+
+  useEffect(() => {
+    if (!openMenuKey) return;
+    const handleOutside = () => setOpenMenuKey(null);
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setOpenMenuKey(null);
+    };
+    document.addEventListener('click', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('click', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [openMenuKey]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -107,173 +127,231 @@ export default function Dashboard() {
 
   if (!user && !loading && !authLoading) {
     return (
-      <div className="portal-shell" style={{ padding: '90px 24px', textAlign: 'center' }}>
-        <div className="portal-card" style={{ maxWidth: 440, margin: '0 auto' }}>
-          <div className="portal-mono" style={{ fontSize: 11, color: '#a1a1aa', textTransform: 'uppercase', marginBottom: 10 }}>
-            Protected Workspace
+      <main className="dash-page">
+        <div className="portal-shell dash-auth-gate">
+          <div className="dash-auth-card">
+            <p className="portal-mono dash-eyebrow">Protected Workspace</p>
+            <h1>Sign In Required</h1>
+            <p>
+              Sign in to view your subscribed FFUFSA business systems, isolated databases, and billing.
+            </p>
+            <Link to="/login?redirect=/dashboard" className="dash-btn dash-btn--solid" style={{ width: '100%' }}>
+              Sign In to Dashboard →
+            </Link>
           </div>
-          <h1 style={{ fontSize: 26, margin: '0 0 12px' }}>Sign In Required</h1>
-          <p style={{ color: '#a1a1aa', fontSize: 14, lineHeight: 1.6, marginBottom: 24 }}>
-            Sign in to view your subscribed FFUFSA business systems, isolated databases, and Kelviq billing.
-          </p>
-          <Link to="/login?redirect=/dashboard" className="portal-btn portal-btn--primary" style={{ width: '100%' }}>
-            Sign In to Dashboard →
-          </Link>
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <main className="portal-shell" style={{ paddingTop: 52, paddingBottom: 40 }}>
-      <div
-        style={{
-          borderBottom: '1px solid rgba(255,255,255,0.1)',
-          paddingBottom: 24,
-          marginBottom: 32,
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          alignItems: 'flex-end',
-          gap: 16,
-        }}
-      >
-        <div>
-          <div className="portal-mono" style={{ fontSize: 11, color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>
-            FFUFSA · Account Dashboard
+    <main className="dash-page">
+      <div className="portal-shell">
+        <header className="dash-header">
+          <div>
+            <p className="portal-mono dash-eyebrow">FFUFSA · Account Dashboard</p>
+            <h1 className="dash-title">My Business Systems</h1>
           </div>
-          <h1 style={{ fontSize: 'clamp(28px, 4vw, 40px)', margin: 0, fontWeight: 600 }}>
-            My Business Systems
-          </h1>
-        </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-          <button type="button" onClick={handleOpenPortal} disabled={portalLoading} className="portal-btn">
-            {portalLoading ? 'Opening Portal...' : 'Manage Kelviq Billing'}
-          </button>
-          <Link to="/products" className="portal-btn portal-btn--primary">
-            Browse Products →
-          </Link>
-        </div>
-      </div>
+          <div className="dash-header-actions">
+            <button
+              type="button"
+              onClick={handleOpenPortal}
+              disabled={portalLoading}
+              className="dash-btn dash-btn--outline"
+            >
+              {portalLoading ? 'Opening Portal...' : 'Manage Billing'}
+            </button>
+            <Link to="/products" className="dash-btn dash-btn--solid">
+              Browse Products →
+            </Link>
+          </div>
+        </header>
 
-      {errorMsg && (
-        <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: 12, padding: '12px 16px', color: '#fca5a5', fontSize: 13, marginBottom: 24 }}>
-          {errorMsg}
-        </div>
-      )}
-      {notice && (
-        <div style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.35)', borderRadius: 12, padding: '12px 16px', color: '#fcd34d', fontSize: 13, marginBottom: 24 }}>
-          {notice}
-        </div>
-      )}
+        {errorMsg && <div className="dash-banner">{errorMsg}</div>}
+        {notice && <div className="dash-banner">{notice}</div>}
 
-      {loading ? (
-        <div style={{ padding: '40px 0', color: '#a1a1aa', fontSize: 14 }}>Loading your workspaces...</div>
-      ) : tools.length === 0 ? (
-        <div className="portal-card" style={{ textAlign: 'center', padding: '56px 24px' }}>
-          <h2 style={{ fontSize: 22, margin: '0 0 10px' }}>No Business Systems Activated Yet</h2>
-          <p style={{ color: '#a1a1aa', fontSize: 14, maxWidth: 500, margin: '0 auto 24px', lineHeight: 1.6 }}>
-            Explore our catalog and activate StoreDude, NextChef, SmartBiz Pharma, or WeaveMaster with instant database provisioning.
-          </p>
-          <Link to="/products" className="portal-btn portal-btn--primary">
-            Explore Products Catalog →
-          </Link>
-        </div>
-      ) : (
-        <div className="portal-grid-2">
-          {tools.map((tool) => {
-            const dbPrefix = String(tool.databaseName || '').split('_')[0].toLowerCase();
-            const rawKey = ['pharma', 'nextchef', 'storedude', 'weavemaster', 'weaving'].includes(dbPrefix)
-              ? (dbPrefix === 'weavemaster' ? 'weaving' : dbPrefix)
-              : (tool.toolName?.toLowerCase() === 'weavemaster' ? 'weaving' : tool.toolName?.toLowerCase() || 'storedude');
-            const meta = TOOL_META[rawKey] || TOOL_META.storedude;
-            const isExpired = tool.isExpired || tool.status === 'expired';
-            const isExpiringSoon = tool.isExpiringSoon && !isExpired;
+        {loading ? (
+          <div className="dash-loading">Loading your workspaces...</div>
+        ) : tools.length === 0 ? (
+          <div className="dash-empty">
+            <h2>No Business Systems Activated Yet</h2>
+            <p>
+              Explore our catalog and activate StoreDude, NextChef, SmartBiz Pharma, or WeaveMaster with instant database provisioning.
+            </p>
+            <Link to="/products" className="dash-btn dash-btn--solid">
+              Explore Products Catalog →
+            </Link>
+          </div>
+        ) : (
+          <section className="dash-grid" aria-label="My purchased products">
+            {tools.map((tool) => {
+              const dbPrefix = String(tool.databaseName || '').split('_')[0].toLowerCase();
+              const rawKey = ['pharma', 'nextchef', 'storedude', 'weavemaster', 'weaving'].includes(dbPrefix)
+                ? (dbPrefix === 'weavemaster' ? 'weaving' : dbPrefix)
+                : (tool.toolName?.toLowerCase() === 'weavemaster' ? 'weaving' : tool.toolName?.toLowerCase() || 'storedude');
+              const meta = TOOL_META[rawKey] || TOOL_META.storedude;
+              const domainLabel = meta.launchUrl.replace(/^https?:\/\//, '');
+              const isExpired = Boolean(tool.isExpired || tool.status === 'expired');
+              const isExpiringSoon = Boolean(tool.isExpiringSoon && !isExpired);
+              const cardKey = tool.id || tool.databaseName || rawKey;
+              const isOpen = openMenuKey === cardKey;
 
-            return (
-              <div key={tool.id || tool.databaseName} className="portal-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 18 }}>
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-                    <span className="portal-pill">{meta.label}</span>
-                    <span className={`portal-pill ${isExpired ? 'portal-pill--danger' : isExpiringSoon ? 'portal-pill--warn' : 'portal-pill--active'}`}>
-                      {isExpired ? 'Expired / Suspended' : isExpiringSoon ? 'Expiring Soon' : 'Active'}
-                    </span>
-                  </div>
+              const handleTileActivate = () => {
+                if (isExpired) {
+                  setOpenMenuKey(cardKey);
+                  return;
+                }
+                window.open(meta.launchUrl, '_blank', 'noopener,noreferrer');
+              };
 
-                  <h3 style={{ fontSize: 21, fontWeight: 600, margin: '0 0 14px', color: '#ffffff' }}>
-                    {tool.businessName}
-                  </h3>
+              return (
+                <article
+                  key={cardKey}
+                  className={`dash-card ${isOpen ? 'is-open' : ''}`}
+                >
+                  <div
+                    className={`dash-tile ${isExpired ? 'is-expired' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${meta.label} — ${tool.businessName || domainLabel}`}
+                    onClick={handleTileActivate}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTileActivate();
+                      }
+                    }}
+                  >
+                    <img
+                      src={meta.image}
+                      alt={`${meta.label} logo`}
+                      className="dash-tile-img"
+                      loading="eager"
+                    />
 
-                  <div style={{ background: '#07090e', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 12, padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#a1a1aa' }}>Plan</span>
-                      <strong style={{ textTransform: 'capitalize' }}>{tool.planName || 'Pro'} ({tool.billingCycle || 'monthly'})</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#a1a1aa' }}>Expiration</span>
-                      <strong style={{ color: isExpired ? '#fca5a5' : '#ffffff' }}>{formatDate(tool.endDate)}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#a1a1aa' }}>Time Remaining</span>
-                      <strong className="portal-mono" style={{ fontSize: 12, color: isExpired ? '#fca5a5' : '#ffffff' }}>
-                        {isExpired
-                          ? 'Expired'
-                          : tool.daysRemaining !== null
-                          ? `${tool.daysRemaining} day${tool.daysRemaining === 1 ? '' : 's'} left`
-                          : 'Active'}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingTop: 14, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                  {isExpired ? (
+                    {/* 3-Dots Info Trigger */}
                     <button
                       type="button"
-                      disabled={renewingTool === rawKey}
-                      onClick={() => handleRenewTool(rawKey, tool.businessName)}
-                      className="portal-btn portal-btn--primary"
-                      style={{ flex: 1 }}
+                      className={`dash-dots-btn ${isOpen ? 'is-open' : ''}`}
+                      aria-label={`Workspace details for ${meta.label}`}
+                      aria-expanded={isOpen}
+                      title="Details & actions"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMenuKey(isOpen ? null : cardKey);
+                      }}
                     >
-                      {renewingTool === rawKey ? 'Opening Checkout...' : `Renew ($${meta.priceUsd}/mo) →`}
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="5" cy="12" r="2" />
+                        <circle cx="12" cy="12" r="2" />
+                        <circle cx="19" cy="12" r="2" />
+                      </svg>
                     </button>
-                  ) : (
-                    <a
-                      href={meta.launchUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="portal-btn portal-btn--primary"
-                      style={{ flex: 1 }}
+
+                    {/* Monochrome Hover Redirect Bar */}
+                    <div className="dash-hover-bar">
+                      <div className="dash-hover-pill portal-mono">
+                        <span>{isExpired ? 'Expired · Click ⋯' : `Open ${domainLabel}`}</span>
+                        <span aria-hidden="true">{isExpired ? '⋯' : '↗'}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3-Dots Popover Panel */}
+                  {isOpen && (
+                    <div
+                      className="dash-popover"
+                      role="dialog"
+                      aria-label={`${meta.label} workspace details`}
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      Open {meta.label} →
-                    </a>
+                      <div className="dash-pop-head">
+                        <div style={{ minWidth: 0 }}>
+                          <h3 className="dash-pop-title">{tool.businessName || meta.label}</h3>
+                          <p className="portal-mono dash-pop-sub">
+                            {meta.label} · {domainLabel}
+                          </p>
+                        </div>
+                        <span className={`portal-mono dash-pop-status ${isExpired ? 'is-expired' : ''}`}>
+                          {isExpired ? 'Expired' : isExpiringSoon ? 'Expiring' : 'Active'}
+                        </span>
+                      </div>
+
+                      <div className="dash-pop-rows">
+                        <div className="dash-pop-row">
+                          <span>Plan</span>
+                          <strong>Standard ({tool.billingCycle || 'monthly'})</strong>
+                        </div>
+                        <div className="dash-pop-row">
+                          <span>Expiration</span>
+                          <strong>{formatDate(tool.endDate)}</strong>
+                        </div>
+                        <div className="dash-pop-row">
+                          <span>Remaining</span>
+                          <strong className="portal-mono" style={{ fontSize: 11 }}>
+                            {isExpired
+                              ? 'Expired'
+                              : tool.daysRemaining !== null && tool.daysRemaining !== undefined
+                              ? `${tool.daysRemaining} day${tool.daysRemaining === 1 ? '' : 's'} left`
+                              : 'Active'}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="dash-pop-actions">
+                        {isExpired ? (
+                          <button
+                            type="button"
+                            disabled={renewingTool === rawKey}
+                            onClick={() => handleRenewTool(rawKey, tool.businessName)}
+                            className="dash-btn dash-btn--solid dash-pop-primary"
+                          >
+                            {renewingTool === rawKey ? 'Opening Checkout...' : `Renew Standard ($${meta.priceUsd}/mo)`}
+                          </button>
+                        ) : (
+                          <a
+                            href={meta.launchUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="dash-btn dash-btn--solid dash-pop-primary"
+                          >
+                            Open {domainLabel} ↗
+                          </a>
+                        )}
+
+                        <div className="dash-pop-secondary-row">
+                          <button
+                            type="button"
+                            className="dash-pop-sec-btn"
+                            onClick={() => {
+                              setOpenMenuKey(null);
+                              setActiveDbForTimeMachine(tool.databaseName);
+                              setTimeMachineOpen(true);
+                            }}
+                          >
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            className="dash-pop-sec-btn"
+                            onClick={() => {
+                              setOpenMenuKey(null);
+                              window.location.href = `/api/time-machine/export-json?database=${encodeURIComponent(tool.databaseName)}`;
+                            }}
+                          >
+                            Export JSON
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveDbForTimeMachine(tool.databaseName);
-                      setTimeMachineOpen(true);
-                    }}
-                    className="portal-btn"
-                  >
-                    Restore
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.href = `/api/time-machine/export-json?database=${encodeURIComponent(tool.databaseName)}`;
-                    }}
-                    className="portal-btn"
-                  >
-                    Export JSON
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+                </article>
+              );
+            })}
+          </section>
+        )}
+      </div>
 
       <TimeMachineModal
         isOpen={timeMachineOpen}
