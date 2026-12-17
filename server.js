@@ -18,7 +18,7 @@ import demoRouter, { startDemoResetScheduler } from './server/routes/demo.js';
 import { startSubscriptionChecker } from './server/services/subscriptionChecker.js';
 import { startTimeMachineScheduler } from './server/services/timeMachineService.js';
 
-dotenv.config();
+dotenv.config({ override: true });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

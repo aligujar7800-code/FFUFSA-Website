@@ -12,7 +12,7 @@ import {
   suspendToolForUser,
 } from './toolProvisioner.js';
 
-dotenv.config();
+dotenv.config({ override: true });
 
 export const KELVIQ_CATALOG = {
   'storedude-pro': {
