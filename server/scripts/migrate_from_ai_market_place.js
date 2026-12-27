@@ -10,6 +10,11 @@ const dbUser = process.env.DB_USER || 'root';
 const dbPassword = process.env.DB_PASSWORD;
 const sourceDb = process.env.SOURCE_DB_NAME || 'ai_market_place';
 const targetDb = process.env.DB_NAME || 'ffufsa';
+const SAFE_DB_IDENT_RE = /^[a-zA-Z0-9_]+$/;
+
+if (!SAFE_DB_IDENT_RE.test(sourceDb) || !SAFE_DB_IDENT_RE.test(targetDb)) {
+  throw new Error('Invalid SOURCE_DB_NAME or DB_NAME identifier.');
+}
 
 function resolveToolFromDbName(dbName, fallbackTool) {
   const lower = String(dbName || '').toLowerCase();
@@ -220,34 +225,9 @@ export async function migrateFromAiMarketPlace() {
       console.log(`[MIGRATE] Business orders migrated: ${copiedOrders}`);
     }
 
-    // 5. Time Machine OTP Sessions
-    if (await tableExists(conn, sourceDb, 'time_machine_otp_sessions')) {
-      const [tmRows] = await conn.query(`SELECT * FROM \`${sourceDb}\`.time_machine_otp_sessions ORDER BY id ASC`);
-      for (const tm of tmRows) {
-        await conn.query(
-          `INSERT IGNORE INTO \`${targetDb}\`.time_machine_otp_sessions
-             (id, user_id, tool_name, database_name, target_timestamp, code, expires_at, status, safety_file, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            tm.id,
-            tm.user_id,
-            tm.tool_name || resolveToolFromDbName(tm.database_name, 'storedude'),
-            tm.database_name,
-            tm.target_timestamp,
-            tm.code || tm.code_hash || '000000',
-            tm.expires_at,
-            tm.status || 'expired',
-            tm.safety_file || tm.safety_file_path || null,
-            tm.created_at || new Date(),
-          ]
-        );
-      }
-      console.log(`[MIGRATE] Time Machine sessions migrated: ${tmRows.length}`);
-    }
-
     // Summary verification counts in targetDb
     console.log(`\n[MIGRATE SUMMARY] Target database '${targetDb}' row counts:`);
-    for (const tbl of ['users', 'user_databases&businesses', 'subscriptions', 'orders', 'time_machine_otp_sessions']) {
+    for (const tbl of ['users', 'user_databases&businesses', 'subscriptions', 'orders']) {
       const [cnt] = await conn.query(`SELECT COUNT(*) AS count FROM \`${targetDb}\`.\`${tbl}\``);
       console.log(`  - ${tbl}: ${cnt[0].count}`);
     }

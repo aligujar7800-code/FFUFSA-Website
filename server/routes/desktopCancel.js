@@ -1,18 +1,54 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import pool from '../db/connection.js';
-import { optionalAuth } from '../middleware/auth.js';
 import {
   sendSubscriptionCancellationCodeEmail,
   sendSubscriptionCancelledNoticeEmail,
 } from '../services/resendService.js';
+import {
+  getKelviqClient,
+  invalidateCustomerCache,
+  toKelviqCustomerId,
+  TOOL_TO_PLAN,
+} from '../services/kelviqService.js';
+import { normalizeToolName } from '../services/toolProvisioner.js';
+import {
+  generateSixDigitOtp,
+  hashOtp,
+  verifyOtpHash,
+  createRateLimiter,
+} from '../utils/security.js';
 
 const router = express.Router();
 const cancellationSessions = new Map();
+const MAX_CANCEL_ATTEMPTS = 5;
+const ALLOWED_TOOLS = new Set(['storedude', 'nextchef', 'pharma', 'weaving']);
 
-router.post('/request-cancellation-otp', async (req, res) => {
+const requestCancelLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 8,
+  keyFn: (req) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    return email ? `${ip}:${email}` : ip;
+  },
+});
+
+const confirmCancelLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 15,
+});
+
+function pruneExpiredSessions() {
+  const now = Date.now();
+  for (const [key, sess] of cancellationSessions) {
+    if (sess.expiresAt <= now) cancellationSessions.delete(key);
+  }
+}
+
+router.post('/request-cancellation-otp', requestCancelLimiter, async (req, res) => {
   try {
-    const isDesktopClient = req.headers['x-desktop-client'] === 'storedude-tauri-desktop' || Boolean(req.body.isDesktopApp);
+    const isDesktopClient = req.headers['x-desktop-client'] === 'storedude-tauri-desktop' || Boolean(req.body?.isDesktopApp);
     if (!isDesktopClient) {
       return res.status(403).json({
         success: false,
@@ -20,9 +56,14 @@ router.post('/request-cancellation-otp', async (req, res) => {
       });
     }
 
-    const { email, password } = req.body;
-    if (!email || !password) {
+    const { email, password, toolName = 'storedude' } = req.body || {};
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
       return res.status(400).json({ success: false, error: 'Email and password are required to request a cancellation code.' });
+    }
+
+    const cleanTool = normalizeToolName(typeof toolName === 'string' ? toolName : 'storedude');
+    if (!ALLOWED_TOOLS.has(cleanTool)) {
+      return res.status(400).json({ success: false, error: 'Unsupported tool specified.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
@@ -30,19 +71,26 @@ router.post('/request-cancellation-otp', async (req, res) => {
       'SELECT id, email, full_name, role, password_hash FROM users WHERE email = ? LIMIT 1',
       [cleanEmail]
     );
-    if (users.length === 0) return res.status(401).json({ success: false, error: 'User account not found.' });
+    if (users.length === 0) {
+      return res.status(401).json({ success: false, error: 'Invalid credentials. Verification failed.' });
+    }
 
     const user = users[0];
     const isMatch = await bcrypt.compare(password, user.password_hash);
-    if (!isMatch) return res.status(401).json({ success: false, error: 'Invalid password. Verification failed.' });
+    if (!isMatch) {
+      return res.status(401).json({ success: false, error: 'Invalid credentials. Verification failed.' });
+    }
 
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    cancellationSessions.set(cleanEmail, {
-      code,
+    pruneExpiredSessions();
+    const code = generateSixDigitOtp();
+    cancellationSessions.set(`${cleanEmail}:${cleanTool}`, {
+      codeHash: hashOtp(code),
+      attempts: 0,
       expiresAt: Date.now() + 10 * 60 * 1000,
       userId: user.id,
       email: user.email,
       fullName: user.full_name,
+      toolName: cleanTool,
     });
 
     try {
@@ -62,9 +110,9 @@ router.post('/request-cancellation-otp', async (req, res) => {
   }
 });
 
-router.post('/confirm-cancellation', async (req, res) => {
+router.post('/confirm-cancellation', confirmCancelLimiter, async (req, res) => {
   try {
-    const isDesktopClient = req.headers['x-desktop-client'] === 'storedude-tauri-desktop' || Boolean(req.body.isDesktopApp);
+    const isDesktopClient = req.headers['x-desktop-client'] === 'storedude-tauri-desktop' || Boolean(req.body?.isDesktopApp);
     if (!isDesktopClient) {
       return res.status(403).json({
         success: false,
@@ -72,78 +120,118 @@ router.post('/confirm-cancellation', async (req, res) => {
       });
     }
 
-    const { email, code } = req.body;
-    if (!email || !code) {
+    const { email, code, toolName = 'storedude' } = req.body || {};
+    if (typeof email !== 'string' || !email.trim() || typeof code !== 'string' || !code.trim()) {
       return res.status(400).json({ success: false, error: 'Email and 6-digit verification code are required.' });
     }
 
+    const cleanTool = normalizeToolName(typeof toolName === 'string' ? toolName : 'storedude');
+    if (!ALLOWED_TOOLS.has(cleanTool)) {
+      return res.status(400).json({ success: false, error: 'Unsupported tool specified.' });
+    }
+
     const cleanEmail = email.trim().toLowerCase();
-    const session = cancellationSessions.get(cleanEmail);
+    const sessionKey = `${cleanEmail}:${cleanTool}`;
+    const session = cancellationSessions.get(sessionKey);
     if (!session) {
       return res.status(400).json({ success: false, error: 'No active cancellation request found. Please request a new verification code.' });
     }
     if (Date.now() > session.expiresAt) {
-      cancellationSessions.delete(cleanEmail);
+      cancellationSessions.delete(sessionKey);
       return res.status(400).json({ success: false, error: 'Verification code has expired. Please request a new code.' });
     }
-    if (session.code !== String(code).trim()) {
+
+    if (session.attempts >= MAX_CANCEL_ATTEMPTS) {
+      cancellationSessions.delete(sessionKey);
+      return res.status(429).json({ success: false, error: 'Too many failed verification attempts. Please request a new code.' });
+    }
+
+    if (!verifyOtpHash(code.trim(), session.codeHash)) {
+      session.attempts += 1;
+      if (session.attempts >= MAX_CANCEL_ATTEMPTS) {
+        cancellationSessions.delete(sessionKey);
+        return res.status(429).json({ success: false, error: 'Too many failed verification attempts. Please request a new code.' });
+      }
       return res.status(400).json({ success: false, error: 'Incorrect verification code. Please check your email and try again.' });
     }
 
-    await pool.query(`UPDATE subscriptions SET status = 'canceled', canceled_at = NOW() WHERE user_id = ?`, [session.userId]);
+    // Cancel on Kelviq for this specific tool's subscription so recurring billing actually stops
+    const [udbRows] = await pool.query(
+      `SELECT id, kelviq_subscription_id FROM \`user_databases&businesses\` WHERE user_id = ? AND tool_name = ? LIMIT 1`,
+      [session.userId, cleanTool]
+    );
+
+    const client = getKelviqClient();
+    let kelviqSubId = udbRows[0]?.kelviq_subscription_id || null;
+    if (client) {
+      try {
+        if (!kelviqSubId) {
+          const expectedPlan = Object.hasOwn(TOOL_TO_PLAN, cleanTool) ? TOOL_TO_PLAN[cleanTool] : null;
+          const listRes = await client.subscriptions.list({
+            customerId: toKelviqCustomerId(session.userId),
+            status: ['active', 'trialing'],
+          });
+          const matched = (listRes?.results || []).find((s) => expectedPlan && s?.plan?.identifier === expectedPlan);
+          kelviqSubId = matched?.id || null;
+        }
+        if (kelviqSubId) {
+          await client.subscriptions.cancel({
+            subscriptionId: kelviqSubId,
+            cancellationType: 'IMMEDIATE',
+            cancellationFeedback: 'OTHER',
+            cancellationComment: `Canceled from desktop app (${cleanTool})`,
+          });
+          await invalidateCustomerCache(session.userId);
+        }
+      } catch (kelviqErr) {
+        console.error(`[DESKTOP CANCEL KELVIQ ERROR] user=${session.userId}, tool=${cleanTool}:`, kelviqErr.message);
+      }
+    }
+
+    // Scope cancellation strictly to this specific tool
     await pool.query(
       `UPDATE \`user_databases&businesses\`
-       SET status = 'inactive', scheduled_deletion_date = DATE_ADD(NOW(), INTERVAL 30 DAY)
-       WHERE user_id = ? AND tool_name = 'storedude' AND status != 'purged'`,
+       SET status = 'inactive', scheduled_deletion_date = DATE_ADD(NOW(), INTERVAL 30 DAY), updated_at = NOW()
+       WHERE user_id = ? AND tool_name = ? AND status != 'purged'`,
+      [session.userId, cleanTool]
+    );
+
+    const [remainingActive] = await pool.query(
+      `SELECT tool_name FROM \`user_databases&businesses\` WHERE user_id = ? AND status = 'active'`,
       [session.userId]
     );
+    const remainingTools = remainingActive.map((r) => normalizeToolName(r.tool_name));
+
+    if (remainingTools.length === 0) {
+      await pool.query(
+        `UPDATE subscriptions SET status = 'canceled', tools_accessible = '[]', canceled_at = NOW(), updated_at = NOW() WHERE user_id = ?`,
+        [session.userId]
+      );
+    } else {
+      await pool.query(
+        `UPDATE subscriptions SET tools_accessible = ?, updated_at = NOW() WHERE user_id = ?`,
+        [JSON.stringify(remainingTools), session.userId]
+      );
+    }
 
     try {
       await sendSubscriptionCancelledNoticeEmail({ to: session.email, fullName: session.fullName });
     } catch {}
 
-    cancellationSessions.delete(cleanEmail);
-    return res.status(200).json({ success: true, message: 'StoreDude Cloud Subscription has been canceled successfully.' });
+    cancellationSessions.delete(sessionKey);
+    return res.status(200).json({ success: true, message: `${cleanTool} cloud subscription has been canceled successfully.` });
   } catch (err) {
     console.error('[CONFIRM CANCELLATION ERROR]', err);
     return res.status(500).json({ success: false, error: 'Failed to complete cancellation.' });
   }
 });
 
-router.post('/cancel-from-desktop', optionalAuth, async (req, res) => {
-  try {
-    const isDesktopClient = req.headers['x-desktop-client'] === 'storedude-tauri-desktop' || Boolean(req.body.isDesktopApp);
-    if (!isDesktopClient) {
-      return res.status(403).json({
-        success: false,
-        error: 'Subscription cancellation is only permitted from the StoreDude Desktop Application.',
-      });
-    }
-
-    let targetUser = req.user;
-    if (!targetUser) {
-      const { email, password } = req.body;
-      if (!email || !password) {
-        return res.status(401).json({ success: false, error: 'Email and password required for desktop cancellation verification.' });
-      }
-      const [users] = await pool.query('SELECT id, email, full_name, role, password_hash FROM users WHERE email = ? LIMIT 1', [email.trim().toLowerCase()]);
-      if (users.length === 0) return res.status(401).json({ success: false, error: 'User not found.' });
-      const isMatch = await bcrypt.compare(password, users[0].password_hash);
-      if (!isMatch) return res.status(401).json({ success: false, error: 'Invalid password.' });
-      targetUser = users[0];
-    }
-
-    await pool.query(`UPDATE subscriptions SET status = 'canceled', canceled_at = NOW() WHERE user_id = ?`, [targetUser.id]);
-    await pool.query(
-      `UPDATE \`user_databases&businesses\` SET status = 'inactive' WHERE user_id = ? AND tool_name = 'storedude'`,
-      [targetUser.id]
-    );
-
-    return res.status(200).json({ success: true, message: 'StoreDude Cloud Subscription has been canceled successfully.' });
-  } catch (err) {
-    console.error('[DESKTOP CANCEL ERROR]', err);
-    return res.status(500).json({ success: false, error: 'Failed to process desktop cancellation.' });
-  }
+// Disabled: unauthenticated / cookie-CSRF direct cancellation endpoint replaced by OTP flow
+router.post('/cancel-from-desktop', (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    error: 'Direct desktop cancellation has been retired. Use the email OTP cancellation flow instead.',
+  });
 });
 
 export default router;

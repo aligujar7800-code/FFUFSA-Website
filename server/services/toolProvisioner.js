@@ -1,20 +1,21 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 import pool from '../db/connection.js';
 
 dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const DB_CONFIG = {
   host: process.env.DB_HOST || '127.0.0.1',
   port: parseInt(process.env.DB_PORT || '3306', 10),
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
+};
+
+export const SHARED_TOOL_DATABASES = {
+  storedude: 'storedude',
+  nextchef: 'nextchef',
+  pharma: 'pharma',
+  weaving: 'weaving',
 };
 
 async function getRootConnection() {
@@ -30,10 +31,13 @@ export function normalizeToolName(toolName = '') {
   return clean;
 }
 
-export function getTenantDatabaseName(userId, toolName) {
+/**
+ * Single shared database name per product (`storedude`, `nextchef`, `pharma`, `weaving`).
+ * Per-user tenant isolation is enforced via `tenant_id` / `tenantId` inside each shared DB.
+ */
+export function getTenantDatabaseName(_userId, toolName) {
   const cleanTool = normalizeToolName(toolName);
-  if (cleanTool === 'weaving') return `weavemaster_user${userId}`;
-  return `${cleanTool}_user${userId}`;
+  return SHARED_TOOL_DATABASES[cleanTool] || cleanTool;
 }
 
 function parseToolsAccessible(rawTools) {
@@ -66,249 +70,53 @@ async function getActiveToolEndDateSummary(userId) {
   };
 }
 
-export async function provisionWeavingDatabase({ userId, businessName }) {
-  const dbName = `weavemaster_user${userId}`;
-  console.log(`[PROVISIONER] Initializing WeaveMaster database '${dbName}' for user #${userId}...`);
+/**
+ * Ensures the single shared MySQL database exists for a tool (`storedude`, `nextchef`, `pharma`, `weaving`).
+ * Individual product servers seed per-tenant rows automatically on first authenticated request.
+ */
+export async function ensureSharedToolDatabase(toolName) {
+  const cleanTool = normalizeToolName(toolName);
+  const dbName = SHARED_TOOL_DATABASES[cleanTool];
+  if (!dbName) return { success: true, skipped: true, toolName: cleanTool };
 
   const rootConn = await getRootConnection();
   try {
-    await rootConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
-    const [tables] = await rootConn.query(`SHOW TABLES FROM \`${dbName}\`;`);
-    if (tables.length > 0) {
-      return { success: true, databaseName: dbName, alreadyExists: true };
-    }
-
-    const templatePath = path.resolve(__dirname, '../db/templates/weavemaster_template.sql');
-    if (!fs.existsSync(templatePath)) {
-      throw new Error(`WeaveMaster SQL template not found at: ${templatePath}`);
-    }
-
-    let processedSql = fs.readFileSync(templatePath, 'utf8');
-    if (businessName) {
-      const escapedName = businessName.replace(/'/g, "''");
-      processedSql = processedSql.replace("'Weaving Mills'", `'${escapedName}'`);
-    }
-
-    const tenantConn = await mysql.createConnection({
-      ...DB_CONFIG,
-      database: dbName,
-      multipleStatements: true,
-    });
-
-    try {
-      const cleanSql = processedSql
-        .split('\n')
-        .filter((line) => !line.trim().startsWith('--'))
-        .join('\n');
-      const statements = cleanSql.split(';').map((s) => s.trim()).filter(Boolean);
-
-      await tenantConn.query('SET FOREIGN_KEY_CHECKS = 0;');
-      for (const stmt of statements) {
-        try {
-          await tenantConn.query(stmt);
-        } catch {
-          // Ignore minor duplicate/warning statements from template dump
-        }
-      }
-
-      const adminHash = '$2b$10$wuGkXfjM2SKxtdF6.KVAOeAqX5YL9TXNJr/SNuVzidxCLh4d.YM7m';
-      try {
-        await tenantConn.query(
-          "INSERT INTO `users` (`id`, `login`, `password`, `full_name`, `role_name`, `status`) VALUES (1, 'admin', ?, 'System Administrator', 'ADMIN', 'A') ON DUPLICATE KEY UPDATE `password` = VALUES(`password`), `status` = 'A'",
-          [adminHash]
-        );
-      } catch (adminErr) {
-        console.warn(`[PROVISIONER] WeaveMaster admin seed notice: ${adminErr.message}`);
-      }
-
-      await tenantConn.query('SET FOREIGN_KEY_CHECKS = 1;');
-      return { success: true, databaseName: dbName, alreadyExists: false };
-    } finally {
-      await tenantConn.end();
-    }
+    await rootConn.query(
+      `CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
+    );
+    return { success: true, databaseName: dbName };
   } finally {
     await rootConn.end();
   }
+}
+
+export async function provisionWeavingDatabase({ userId }) {
+  const res = await ensureSharedToolDatabase('weaving');
+  return { ...res, tenantId: userId };
 }
 
 export async function provisionStoreDudeDatabase({ userId }) {
-  const dbName = `storedude_user${userId}`;
-  const rootConn = await getRootConnection();
-  try {
-    await rootConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
-    return { success: true, databaseName: dbName, alreadyExists: false };
-  } finally {
-    await rootConn.end();
-  }
+  const res = await ensureSharedToolDatabase('storedude');
+  return { ...res, tenantId: userId };
 }
 
-export async function provisionNextChefDatabase({ userId, businessName }) {
-  const dbName = `nextchef_user${userId}`;
-  const nextChefUser = process.env.NEXTCHEF_DB_USER || process.env.DB_USER || 'root';
-  const nextChefPassword = process.env.NEXTCHEF_DB_PASSWORD || process.env.DB_PASSWORD || '';
-
-  let rootConn;
-  try {
-    rootConn = await mysql.createConnection({
-      host: DB_CONFIG.host,
-      port: DB_CONFIG.port,
-      user: nextChefUser,
-      password: nextChefPassword,
-    });
-  } catch {
-    rootConn = await getRootConnection();
-  }
-
-  try {
-    await rootConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
-    const [tables] = await rootConn.query(`SHOW TABLES FROM \`${dbName}\`;`);
-    if (tables.length > 0) {
-      return { success: true, databaseName: dbName, alreadyExists: true };
-    }
-
-    const templatePath = path.resolve(__dirname, '../db/templates/nextchef_template.sql');
-    if (!fs.existsSync(templatePath)) {
-      throw new Error(`Next Chef SQL template not found at: ${templatePath}`);
-    }
-
-    let processedSql = fs.readFileSync(templatePath, 'utf8');
-    if (businessName) {
-      const escapedName = businessName.replace(/'/g, "''");
-      processedSql = processedSql.replace("('shop_name', 'Next Chef')", `('shop_name', '${escapedName}')`);
-    }
-
-    let tenantConn;
-    try {
-      tenantConn = await mysql.createConnection({
-        host: DB_CONFIG.host,
-        port: DB_CONFIG.port,
-        user: nextChefUser,
-        password: nextChefPassword,
-        database: dbName,
-        multipleStatements: true,
-      });
-    } catch {
-      tenantConn = await mysql.createConnection({ ...DB_CONFIG, database: dbName, multipleStatements: true });
-    }
-
-    try {
-      const cleanSql = processedSql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
-      const statements = cleanSql.split(';').map((s) => s.trim()).filter(Boolean);
-      await tenantConn.query('SET FOREIGN_KEY_CHECKS = 0;');
-      for (const stmt of statements) {
-        try { await tenantConn.query(stmt); } catch {}
-      }
-      await tenantConn.query('SET FOREIGN_KEY_CHECKS = 1;');
-      return { success: true, databaseName: dbName, alreadyExists: false };
-    } finally {
-      await tenantConn.end();
-    }
-  } finally {
-    await rootConn.end();
-  }
+export async function provisionNextChefDatabase({ userId }) {
+  const res = await ensureSharedToolDatabase('nextchef');
+  return { ...res, tenantId: userId };
 }
 
-export async function provisionPharmaDatabase({ userId, businessName }) {
-  const dbName = `pharma_user${userId}`;
-  const pharmaUser = process.env.PHARMA_DB_USER || 'AzanPharma';
-  const pharmaPassword = process.env.PHARMA_DB_PASSWORD || 'AzanPharma';
-
-  let rootConn;
-  try {
-    rootConn = await mysql.createConnection({
-      host: DB_CONFIG.host,
-      port: DB_CONFIG.port,
-      user: pharmaUser,
-      password: pharmaPassword,
-    });
-  } catch {
-    rootConn = await getRootConnection();
-  }
-
-  try {
-    await rootConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
-    const [tables] = await rootConn.query(`SHOW TABLES FROM \`${dbName}\`;`);
-    if (tables.length > 0) {
-      return { success: true, databaseName: dbName, alreadyExists: true };
-    }
-
-    const templatePath = path.resolve(__dirname, '../db/templates/pharma_template.sql');
-    if (!fs.existsSync(templatePath)) {
-      throw new Error(`Pharma SQL template not found at: ${templatePath}`);
-    }
-
-    const templateSql = fs.readFileSync(templatePath, 'utf8');
-    let tenantConn;
-    try {
-      tenantConn = await mysql.createConnection({
-        host: DB_CONFIG.host,
-        port: DB_CONFIG.port,
-        user: pharmaUser,
-        password: pharmaPassword,
-        database: dbName,
-        multipleStatements: true,
-      });
-    } catch {
-      tenantConn = await mysql.createConnection({ ...DB_CONFIG, database: dbName, multipleStatements: true });
-    }
-
-    try {
-      const cleanSql = templateSql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
-      const statements = cleanSql.split(';').map((s) => s.trim()).filter(Boolean);
-      await tenantConn.query('SET FOREIGN_KEY_CHECKS = 0;');
-      for (const stmt of statements) {
-        try { await tenantConn.query(stmt); } catch {}
-      }
-
-      const tenantId = `tenant_u${userId}`;
-      const branchId = `branch_main_u${userId}`;
-      const roleId = `role_admin_u${userId}`;
-      const adminUserId = `user_admin_u${userId}`;
-      const bizTitle = businessName || `Pharma User #${userId}`;
-      const adminHash = '$2a$12$NqL7C7wJ0B9V8vQhUjV4re3xI8Zk7.Vj6i8yO8V4qR7K0yX5v6o2.';
-
-      await tenantConn.query(
-        `INSERT INTO tenants (id, name, subdomain, planId, status, settings, enabledModules, createdAt, updatedAt)
-         VALUES (?, ?, ?, 'starter', 'active', '{}', '["inventory","pos","fbr","purchasing","prescriptions","drug-interactions","accounts","payroll","notifications","reports","loyalty","delivery"]', NOW(), NOW())
-         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
-        [tenantId, bizTitle, `pharma-user${userId}`]
-      );
-      await tenantConn.query(
-        `INSERT INTO branches (id, tenantId, name, isActive, createdAt)
-         VALUES (?, ?, 'Main Branch', 1, NOW())
-         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
-        [branchId, tenantId]
-      );
-      await tenantConn.query(
-        `INSERT INTO roles (id, tenantId, name, permissions, isSystem, createdAt)
-         VALUES (?, ?, 'Admin', '[{"action":"manage","resource":"*"}]', 1, NOW())
-         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
-        [roleId, tenantId]
-      );
-      await tenantConn.query(
-        `INSERT INTO users (id, tenantId, branchId, email, passwordHash, name, roleId, branchAccess, isActive, createdAt, updatedAt)
-         VALUES (?, ?, ?, 'admin@demo.com', ?, 'System Administrator', ?, '["*"]', 1, NOW(), NOW())
-         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
-        [adminUserId, tenantId, branchId, adminHash, roleId]
-      );
-
-      await tenantConn.query('SET FOREIGN_KEY_CHECKS = 1;');
-      return { success: true, databaseName: dbName, alreadyExists: false };
-    } finally {
-      await tenantConn.end();
-    }
-  } finally {
-    await rootConn.end();
-  }
+export async function provisionPharmaDatabase({ userId }) {
+  const res = await ensureSharedToolDatabase('pharma');
+  return { ...res, tenantId: userId };
 }
 
 export async function provisionToolDatabase({ userId, toolName, businessName }) {
   const cleanTool = normalizeToolName(toolName);
-  if (cleanTool === 'weaving') return provisionWeavingDatabase({ userId, businessName });
-  if (cleanTool === 'storedude') return provisionStoreDudeDatabase({ userId, businessName });
-  if (cleanTool === 'nextchef') return provisionNextChefDatabase({ userId, businessName });
-  if (cleanTool === 'pharma') return provisionPharmaDatabase({ userId, businessName });
-  return { success: true, skipped: true, toolName: cleanTool };
+  if (!SHARED_TOOL_DATABASES[cleanTool]) {
+    return { success: true, skipped: true, toolName: cleanTool };
+  }
+  const res = await ensureSharedToolDatabase(cleanTool);
+  return { ...res, tenantId: userId, businessName };
 }
 
 export async function activateToolForUser({
@@ -334,6 +142,7 @@ export async function activateToolForUser({
   const udbParams = [
     userId,
     cleanTool,
+    userId,
     defaultBiz,
     dbName,
     planName,
@@ -344,11 +153,12 @@ export async function activateToolForUser({
 
   await pool.query(
     `INSERT INTO \`user_databases&businesses\`
-       (user_id, tool_name, business_name, database_name, plan_name, billing_cycle, start_date, end_date, status, scheduled_deletion_date, kelviq_subscription_id)
+       (user_id, tool_name, tenant_id, business_name, database_name, plan_name, billing_cycle, start_date, end_date, status, scheduled_deletion_date, kelviq_subscription_id)
      VALUES
-       (?, ?, ?, ?, ?, ?, NOW(), ${endDateExpr}, 'active', NULL, ?)
+       (?, ?, ?, ?, ?, ?, ?, NOW(), ${endDateExpr}, 'active', NULL, ?)
      ON DUPLICATE KEY UPDATE
-       tool_name = VALUES(tool_name),
+       tenant_id = VALUES(tenant_id),
+       database_name = VALUES(database_name),
        business_name = COALESCE(NULLIF(?, ''), business_name),
        plan_name = VALUES(plan_name),
        billing_cycle = VALUES(billing_cycle),
@@ -420,6 +230,7 @@ export async function activateToolForUser({
   return {
     success: true,
     toolName: cleanTool,
+    tenantId: userId,
     databaseName: dbName,
     provisioned: provRes,
   };
@@ -440,8 +251,8 @@ export async function suspendToolForUser({ userId, toolName = null, kelviqSubscr
       whereSql += ')';
     }
   } else if (cleanTool) {
-    whereSql += ' AND (tool_name = ? OR database_name LIKE ?)';
-    params.push(cleanTool, `%${cleanTool}%`);
+    whereSql += ' AND (tool_name = ? OR database_name = ?)';
+    params.push(cleanTool, getTenantDatabaseName(userId, cleanTool));
   }
 
   await pool.query(

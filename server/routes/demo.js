@@ -1,8 +1,9 @@
 import express from 'express';
+import { getTrustedRequestHost } from '../utils/security.js';
 
 const router = express.Router();
 
-const DEMO_PRODUCTS = {
+export const DEMO_PRODUCTS = {
   storedude: {
     tool: 'storedude',
     mode: 'browser-storage',
@@ -33,12 +34,21 @@ const DEMO_PRODUCTS = {
   },
 };
 
-function buildEmbedBaseUrl(req, subdomain) {
-  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
-  const hostNoPort = rawHost.split(':')[0];
+export function getDemoProduct(productId) {
+  const key = String(productId || '').toLowerCase().trim();
+  return Object.hasOwn(DEMO_PRODUCTS, key) ? DEMO_PRODUCTS[key] : null;
+}
+
+export function buildEmbedBaseUrl(req, subdomain) {
+  const rawHost = getTrustedRequestHost(req).toLowerCase();
+  const [hostNoPort, rawPort] = rawHost.split(':');
   if (hostNoPort === 'localhost' || hostNoPort === '127.0.0.1') {
-    const port = rawHost.includes(':') ? rawHost.split(':')[1] : process.env.PORT || '3001';
-    return `http://${subdomain}.localhost:${port}`;
+    const fallbackPort = /^\d{1,5}$/.test(String(process.env.PORT || '')) ? String(process.env.PORT) : '3001';
+    const validPort =
+      rawPort && /^\d{1,5}$/.test(rawPort) && Number(rawPort) >= 1 && Number(rawPort) <= 65535
+        ? rawPort
+        : fallbackPort;
+    return `http://${subdomain}.localhost:${validPort}`;
   }
   return `https://${subdomain}.ffufsa.com`;
 }
@@ -48,8 +58,7 @@ function buildEmbedBaseUrl(req, subdomain) {
  * Returns the live embedded app URL running entirely in browser Web Storage / IndexedDB (zero MySQL demo DBs).
  */
 router.post('/session/:productId', (req, res) => {
-  const productId = String(req.params.productId || '').toLowerCase().trim();
-  const cfg = DEMO_PRODUCTS[productId];
+  const cfg = getDemoProduct(req.params.productId);
   if (!cfg) {
     return res.status(404).json({ success: false, error: 'Unknown product for live demo.' });
   }
@@ -78,8 +87,7 @@ router.post('/session/:productId', (req, res) => {
  * All 4 product demos run privately in browser Web Storage / IndexedDB and reset instantly on client reload.
  */
 router.post('/reset/:productId', (req, res) => {
-  const productId = String(req.params.productId || '').toLowerCase().trim();
-  if (!DEMO_PRODUCTS[productId]) {
+  if (!getDemoProduct(req.params.productId)) {
     return res.status(404).json({ success: false, error: 'Unknown product.' });
   }
   return res.json({ success: true, mode: 'browser-storage', resetOnClient: true });

@@ -1,24 +1,33 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
-import dotenv from 'dotenv';
 import httpProxy from 'http-proxy';
 
 import pool from './server/db/connection.js';
 import { initDatabase } from './server/db/init.js';
 import authRouter from './server/routes/auth.js';
 import kelviqRouter, { kelviqWebhookHandler } from './server/routes/kelviq.js';
-import timeMachineRouter from './server/routes/timeMachine.js';
-import upgradeRouter from './server/routes/upgrade.js';
+import workspacesRouter from './server/routes/workspaces.js';
 import desktopCancelRouter from './server/routes/desktopCancel.js';
 import demoRouter, { startDemoResetScheduler } from './server/routes/demo.js';
 import { startSubscriptionChecker } from './server/services/subscriptionChecker.js';
-import { startTimeMachineScheduler } from './server/services/timeMachineService.js';
+import {
+  escapeHtml,
+  getTrustedRequestHost,
+  isAllowedOrigin,
+  requireTrustedOriginForCookies,
+  resolveSafeFilePath,
+  createRateLimiter,
+} from './server/utils/security.js';
 
-dotenv.config({ override: true });
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  console.error('[FATAL] JWT_SECRET is required in production. Refusing to start.');
+  process.exit(1);
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +39,9 @@ const WEAVING_URL = process.env.WEAVING_URL || 'http://127.0.0.1:3008';
 const NEXTCHEF_URL = process.env.NEXTCHEF_URL || 'http://127.0.0.1:3011';
 const PHARMA_URL = process.env.PHARMA_URL || 'http://127.0.0.1:3012';
 const portalDistPath = path.join(__dirname, 'portal-dist');
+const mediaRoot = path.resolve(__dirname, 'media');
+const cssRoot = path.resolve(__dirname, 'css');
+const rscRoot = path.resolve(__dirname, 'rsc');
 
 // -------------------------------------------------------------------
 // 1. Reverse Proxy Gateway for *.ffufsa.com Business Systems
@@ -38,9 +50,14 @@ const portalDistPath = path.join(__dirname, 'portal-dist');
 const proxy = httpProxy.createProxyServer({ xfwd: true, ws: true });
 
 proxy.on('error', (err, req, res) => {
-  console.error(`[GATEWAY DISPATCHER ERROR] Failed proxying ${req?.headers?.host}${req?.url}:`, err.message);
+  const safeLogPath = String(req?.url || '').split('?')[0];
+  console.error(`[GATEWAY DISPATCHER ERROR] Failed proxying ${req?.headers?.host}${safeLogPath}:`, err.message);
   if (res && typeof res.writeHead === 'function' && !res.headersSent) {
-    res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
+    const safeHost = escapeHtml(req?.headers?.host || 'Unknown');
+    res.writeHead(502, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+    });
     res.end(`
       <!DOCTYPE html>
       <html>
@@ -48,7 +65,7 @@ proxy.on('error', (err, req, res) => {
         <body style="font-family: sans-serif; background: #040508; color: #fff; text-align: center; padding: 60px 20px;">
           <h2 style="color: #93c5fd;">502 - Application Gateway Notice</h2>
           <p style="color: #a1a1aa;">The requested FFUFSA business system is starting up or temporarily offline.</p>
-          <p style="color: #71717a; font-size: 13px;">Host: ${req?.headers?.host || 'Unknown'}</p>
+          <p style="color: #71717a; font-size: 13px;">Host: ${safeHost}</p>
         </body>
       </html>
     `);
@@ -97,57 +114,83 @@ function resolveProxyTarget(rawHost = '') {
 }
 
 app.use((req, res, next) => {
-  const target = resolveProxyTarget(req.headers['x-forwarded-host'] || req.headers.host || '');
+  const target = resolveProxyTarget(getTrustedRequestHost(req));
   if (target) {
     return proxy.web(req, res, { target });
   }
   next();
 });
 
-// Middleware
-app.use(cors({ origin: true, credentials: true }));
+// Security headers
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  next();
+});
+
+// CORS with explicit allowlist
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || isAllowedOrigin(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    credentials: true,
+  })
+);
 app.use(cookieParser(process.env.COOKIE_SECRET));
 
-// Kelviq Webhook MUST receive the raw unparsed request body before express.json()
-app.post('/api/kelviq/webhooks', express.raw({ type: 'application/json' }), kelviqWebhookHandler);
-
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-
-// Request logger
+// Request logger (logs req.path only — never query strings containing tokens)
 app.use((req, _res, next) => {
-  if (req.url !== '/debug-log-error') {
-    console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+  if (req.path !== '/debug-log-error') {
+    console.log(`[${new Date().toISOString()}] ${req.method} ${req.path}`);
   }
   next();
 });
 
-app.post('/debug-log-error', (req, res) => {
-  console.error(`\n!!! BROWSER ERROR RECEIVED !!!\nMessage: ${req.body?.message}\nFile: ${req.body?.filename}:${req.body?.lineno}`);
-  res.status(200).send('Logged');
+// Kelviq Webhook MUST receive the raw unparsed request body before express.json()
+app.post('/api/kelviq/webhooks', express.raw({ type: 'application/json', limit: '1mb' }), kelviqWebhookHandler);
+
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// Origin CSRF enforcement for cookie-authenticated state-changing API requests
+app.use('/api', requireTrustedOriginForCookies);
+
+// Development-only, rate-limited browser error logging
+const debugLogLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+app.post('/debug-log-error', debugLogLimiter, (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(404).send('Not Found');
+  }
+  const msg = String(req.body?.message || '').slice(0, 500);
+  const file = String(req.body?.filename || '').slice(0, 200);
+  const lineno = Number.isFinite(Number(req.body?.lineno)) ? Number(req.body.lineno) : 0;
+  console.error(`\n!!! BROWSER ERROR RECEIVED !!!\nMessage: ${msg}\nFile: ${file}:${lineno}`);
+  return res.status(200).send('Logged');
 });
 
-// Health endpoint
+// Health endpoint (sanitized error output)
 app.get('/api/health', async (_req, res) => {
   try {
     const [result] = await pool.query('SELECT 1 as is_alive, NOW() as server_time');
     res.json({
       status: 'ok',
       service: 'ffufsa',
-      database: process.env.DB_NAME || 'ffufsa',
       connected: true,
       mysqlTime: result[0].server_time,
-      port: PORT,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
+    console.error('[HEALTH CHECK ERROR]', err.message);
     res.status(500).json({
       status: 'error',
       service: 'ffufsa',
-      database: process.env.DB_NAME || 'ffufsa',
       connected: false,
-      error: err.message,
-      port: PORT,
+      error: 'Service health check failed',
     });
   }
 });
@@ -155,25 +198,37 @@ app.get('/api/health', async (_req, res) => {
 // API Routes
 app.use('/api/auth', authRouter);
 app.use('/api/kelviq', kelviqRouter);
-app.use('/api/time-machine', timeMachineRouter);
-app.use('/api/upgrade', upgradeRouter);
+app.use('/api/workspaces', workspacesRouter);
 app.use('/api/subscriptions', desktopCancelRouter);
 app.use('/api/demo', demoRouter);
 
-app.post('/api/tenant/export-sqlite', async (req, res) => {
+const exportSqliteLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 10,
+  message: 'Too many SQLite export requests. Please wait a minute.',
+});
+
+app.post('/api/tenant/export-sqlite', exportSqliteLimiter, async (req, res) => {
   try {
+    const forwardHeaders = { 'Content-Type': 'application/json' };
+    if (req.headers.authorization) {
+      forwardHeaders.Authorization = req.headers.authorization;
+    }
+    if (req.headers['x-desktop-client']) {
+      forwardHeaders['x-desktop-client'] = String(req.headers['x-desktop-client']);
+    }
+
     const backendRes = await fetch(`${STOREDUDE_URL}/api/tenant/export-sqlite`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-desktop-client': req.headers['x-desktop-client'] || 'storedude-tauri-desktop',
-      },
+      headers: forwardHeaders,
       body: JSON.stringify(req.body),
+      signal: AbortSignal.timeout(30_000),
     });
     const data = await backendRes.json().catch(() => null);
     return res.status(backendRes.status).json(data || { success: false, error: 'Empty response from StoreDude server' });
   } catch (err) {
-    return res.status(502).json({ success: false, error: `StoreDude backend unavailable: ${err.message}` });
+    console.error('[EXPORT SQLITE PROXY ERROR]', err.message);
+    return res.status(502).json({ success: false, error: 'StoreDude backend temporarily unavailable.' });
   }
 });
 
@@ -225,7 +280,7 @@ const LEGACY_RSC_MAP = {
 app.get('/work/:slug', (req, res, next) => {
   if (!(req.query && req.query._rsc)) {
     const cleanPath = req.path.replace(/\/+$/, '');
-    const target = LEGACY_WORK_REDIRECTS[cleanPath];
+    const target = Object.hasOwn(LEGACY_WORK_REDIRECTS, cleanPath) ? LEGACY_WORK_REDIRECTS[cleanPath] : null;
     if (target) return res.redirect(302, target);
     res.setHeader('Cache-Control', 'no-store, must-revalidate');
     return res.sendFile(path.join(__dirname, 'index.html'));
@@ -235,15 +290,18 @@ app.get('/work/:slug', (req, res, next) => {
 
 app.use((req, res, next) => {
   if (req.query && req.query._rsc) {
-    const rscParam = req.query._rsc;
-    const cleanPath = req.path.replace(/\/$/, '');
+    const rscParam = String(req.query._rsc || '');
+    const cleanPath = req.path.replace(/\/+$/, '');
 
     res.setHeader('Content-Type', 'text/x-component');
     res.setHeader('Cache-Control', 'no-store, must-revalidate');
 
-    const legacy = LEGACY_RSC_MAP[cleanPath];
+    const legacy = Object.hasOwn(LEGACY_RSC_MAP, cleanPath) ? LEGACY_RSC_MAP[cleanPath] : null;
     if (legacy) {
-      const legacyPath = path.join(__dirname, 'rsc', legacy.file);
+      const legacyPath = path.resolve(rscRoot, legacy.file);
+      if (!legacyPath.startsWith(rscRoot + path.sep)) {
+        return res.status(400).send('Invalid RSC path');
+      }
       return fs.readFile(legacyPath, 'utf8', (readErr, data) => {
         if (readErr) return res.status(404).send('RSC Not Found');
         const patched = data.replace(`["slug","${legacy.from}","d",null]`, `["slug","${legacy.to}","d",null]`);
@@ -251,22 +309,29 @@ app.use((req, res, next) => {
       });
     }
 
-    let rscFile = '';
+    let safeRsc = null;
     if (cleanPath === '' || cleanPath === '/') {
-      if (rscParam === '1pn8p') rscFile = 'home_1pn8p.rsc';
-      else if (rscParam === 'nn07o') rscFile = 'home_nn07o.rsc';
-      else if (rscParam === 'ivliq') rscFile = 'home_ivliq.rsc';
-      else rscFile = 'home_1pn8p.rsc';
+      let homeFile = 'home_1pn8p.rsc';
+      if (rscParam === 'nn07o') homeFile = 'home_nn07o.rsc';
+      else if (rscParam === 'ivliq') homeFile = 'home_ivliq.rsc';
+      safeRsc = resolveSafeFilePath(rscRoot, [homeFile]);
     } else {
-      rscFile = `${cleanPath.substring(1)}.rsc`;
+      const rawSegments = cleanPath.replace(/^\/+/, '').split('/');
+      if (rawSegments.length <= 2) {
+        const fileSegments = [...rawSegments];
+        fileSegments[fileSegments.length - 1] = `${fileSegments[fileSegments.length - 1]}.rsc`;
+        safeRsc = resolveSafeFilePath(rscRoot, fileSegments);
+      }
     }
 
-    const rscPath = path.join(__dirname, 'rsc', rscFile);
-    res.sendFile(rscPath, (err) => {
-      if (err) {
-        const fallbackPath = path.join(__dirname, 'rsc', 'home_1pn8p.rsc');
-        res.sendFile(fallbackPath, (fallbackErr) => {
-          if (fallbackErr) res.status(404).send('RSC Not Found');
+    if (!safeRsc) {
+      return res.status(400).send('Invalid RSC path');
+    }
+
+    res.sendFile(safeRsc.relPath, { root: rscRoot, dotfiles: 'deny' }, (err) => {
+      if (err && !res.headersSent) {
+        res.sendFile('home_1pn8p.rsc', { root: rscRoot, dotfiles: 'deny' }, (fallbackErr) => {
+          if (fallbackErr && !res.headersSent) res.status(404).send('RSC Not Found');
         });
       }
     });
@@ -275,31 +340,40 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use('/css', express.static(path.join(__dirname, 'css'), noStoreStaticOpts));
+app.use('/css', express.static(cssRoot, noStoreStaticOpts));
 app.use('/fonts', express.static(path.join(__dirname, 'fonts')));
 app.use('/images', express.static(path.join(__dirname, 'images'), noStoreStaticOpts));
 app.use('/js', express.static(path.join(__dirname, 'js'), noStoreStaticOpts));
-app.use('/media', express.static(path.join(__dirname, 'media')));
+app.use('/media', express.static(mediaRoot));
 app.use('/audio', express.static(path.join(__dirname, 'audio')));
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
 
 app.get('/_next/static/chunks/:name.css', (req, res) => {
-  const cssName = decodeURIComponent(req.params.name);
+  const safeCss = resolveSafeFilePath(cssRoot, `${req.params.name}.css`, { allowTilde: true });
+  if (!safeCss) {
+    return res.status(400).send('Invalid asset path');
+  }
   res.setHeader('Cache-Control', 'no-store, must-revalidate');
-  res.sendFile(path.join(__dirname, 'css', `${cssName}.css`), (err) => {
-    if (err) res.status(404).send('Not Found');
+  return res.sendFile(safeCss.relPath, { root: cssRoot, dotfiles: 'deny' }, (err) => {
+    if (err && !res.headersSent) res.status(404).send('Not Found');
   });
 });
 app.use('/_next/static/chunks', express.static(path.join(__dirname, 'js'), noStoreStaticOpts));
 app.use('/_next/static/media', express.static(path.join(__dirname, 'fonts')));
 app.use('/_next/static/fonts', express.static(path.join(__dirname, 'fonts')));
 
-app.get('/video/team/:name', (req, res) => {
-  res.sendFile(path.join(__dirname, 'media', req.params.name));
-});
-app.get('/video/:name', (req, res) => {
-  res.sendFile(path.join(__dirname, 'media', req.params.name));
-});
+function sendSafeMediaFile(req, res) {
+  const safeMedia = resolveSafeFilePath(mediaRoot, req.params.name);
+  if (!safeMedia) {
+    return res.status(400).send('Invalid media path');
+  }
+  return res.sendFile(safeMedia.relPath, { root: mediaRoot, dotfiles: 'deny' }, (err) => {
+    if (err && !res.headersSent) res.status(404).send('Not Found');
+  });
+}
+
+app.get('/video/team/:name', sendSafeMediaFile);
+app.get('/video/:name', sendSafeMediaFile);
 
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api')) {
@@ -328,7 +402,6 @@ const server = app.listen(PORT, '0.0.0.0', () => {
     console.error('[DB BOOT INIT ERROR]', err.message);
   });
   startSubscriptionChecker();
-  startTimeMachineScheduler();
   startDemoResetScheduler();
 });
 
@@ -336,8 +409,10 @@ server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
 server.on('upgrade', (req, socket, head) => {
-  const target = resolveProxyTarget(req.headers['x-forwarded-host'] || req.headers.host || '');
+  const target = resolveProxyTarget(getTrustedRequestHost(req));
   if (target) {
     proxy.ws(req, socket, head, { target });
+  } else {
+    socket.destroy();
   }
 });

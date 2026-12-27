@@ -85,6 +85,29 @@ export const TOOL_TO_ENTITLEMENT = {
   weavemaster: 'weavemaster-cloud-access',
 };
 
+export const KELVIQ_CUSTOMER_PREFIX = 'ffufsa_';
+
+/**
+ * Namespaces FFUFSA Kelviq customer IDs (`ffufsa_<userId>`) so FFUFSA and
+ * TOOLS SYS can safely share the `Azan` Kelviq organization
+ * without user-ID collisions across separate MySQL `users` tables.
+ */
+export function toKelviqCustomerId(userId) {
+  const raw = String(userId ?? '').trim();
+  if (!raw) return '';
+  if (raw.startsWith(KELVIQ_CUSTOMER_PREFIX)) return raw;
+  return `${KELVIQ_CUSTOMER_PREFIX}${raw}`;
+}
+
+export function parseFfufsaUserIdFromCustomerId(customerId) {
+  const raw = String(customerId ?? '').trim();
+  if (!raw.startsWith(KELVIQ_CUSTOMER_PREFIX)) return null;
+  const idPart = raw.slice(KELVIQ_CUSTOMER_PREFIX.length);
+  if (!/^\d+$/.test(idPart)) return null;
+  const num = Number(idPart);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
 let kelviqClient = null;
 
 export function getKelviqEnvironment() {
@@ -128,10 +151,14 @@ export async function ensureKelviqCustomer({ customerId, email, name }) {
   const client = getKelviqClient();
   if (!client) throw new Error('Kelviq client is not configured.');
 
-  const id = String(customerId);
+  const id = toKelviqCustomerId(customerId);
+  const numericUserId = parseFfufsaUserIdFromCustomerId(id);
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanName = String(name || '').trim() || undefined;
 
+  if (!id) {
+    throw new Error('Customer ID is required for Kelviq billing.');
+  }
   if (!cleanEmail) {
     throw new Error('Customer email is required for Kelviq billing.');
   }
@@ -159,10 +186,12 @@ export async function ensureKelviqCustomer({ customerId, email, name }) {
     }
   }
 
-  await pool.query(
-    `UPDATE users SET kelviq_customer_id = ? WHERE id = ? AND (kelviq_customer_id IS NULL OR kelviq_customer_id != ?)`,
-    [id, Number(customerId), id]
-  ).catch(() => null);
+  if (numericUserId) {
+    await pool.query(
+      `UPDATE users SET kelviq_customer_id = ? WHERE id = ? AND (kelviq_customer_id IS NULL OR kelviq_customer_id != ?)`,
+      [id, numericUserId, id]
+    ).catch(() => null);
+  }
 
   return id;
 }
@@ -171,44 +200,47 @@ export async function ensureKelviqCustomer({ customerId, email, name }) {
  * Fail-closed entitlement check via Kelviq.
  */
 export async function hasFeature(customerId, featureId) {
-  if (!customerId) return false;
+  const id = toKelviqCustomerId(customerId);
+  if (!id) return false;
   const client = getKelviqClient();
   if (!client) return false;
 
   try {
     const allowed = await client.entitlements.hasAccess({
-      customerId: String(customerId),
+      customerId: id,
       featureId,
     });
     return Boolean(allowed);
   } catch (err) {
-    console.error(`[KELVIQ ENTITLEMENT FAIL-CLOSED] customerId=${customerId}, featureId=${featureId}:`, err.message);
+    console.error(`[KELVIQ ENTITLEMENT FAIL-CLOSED] customerId=${id}, featureId=${featureId}:`, err.message);
     return false;
   }
 }
 
 export async function getAllEntitlements(customerId) {
-  if (!customerId) return {};
+  const id = toKelviqCustomerId(customerId);
+  if (!id) return {};
   const client = getKelviqClient();
   if (!client) return {};
 
   try {
     return await client.entitlements.getEntitlements({
-      customerId: String(customerId),
+      customerId: id,
     });
   } catch (err) {
-    console.warn(`[KELVIQ GET ENTITLEMENTS NOTICE] customerId=${customerId}:`, err.message);
+    console.warn(`[KELVIQ GET ENTITLEMENTS NOTICE] customerId=${id}:`, err.message);
     return {};
   }
 }
 
 export async function invalidateCustomerCache(customerId) {
   const client = getKelviqClient();
-  if (!client || !customerId) return;
+  const id = toKelviqCustomerId(customerId);
+  if (!client || !id) return;
   try {
-    await client.entitlements.invalidateCache({ customerId: String(customerId) });
+    await client.entitlements.invalidateCache({ customerId: id });
   } catch (err) {
-    console.warn(`[KELVIQ CACHE INVALIDATE NOTICE] customerId=${customerId}:`, err.message);
+    console.warn(`[KELVIQ CACHE INVALIDATE NOTICE] customerId=${id}:`, err.message);
   }
 }
 
@@ -218,9 +250,10 @@ export async function invalidateCustomerCache(customerId) {
  */
 export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusinessName = null) {
   const client = getKelviqClient();
-  if (!client || !userId) return { synced: false, subscriptions: [] };
+  const id = toKelviqCustomerId(userId);
+  const numericUserId = parseFfufsaUserIdFromCustomerId(id);
+  if (!client || !numericUserId) return { synced: false, subscriptions: [] };
 
-  const id = String(userId);
   let activeSubs = [];
   try {
     const res = await client.subscriptions.list({
@@ -229,7 +262,7 @@ export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusine
     });
     activeSubs = res?.results || [];
   } catch (err) {
-    console.warn(`[KELVIQ SYNC NOTICE] Failed listing subscriptions for user #${id}:`, err.message);
+    console.warn(`[KELVIQ SYNC NOTICE] Failed listing subscriptions for user #${numericUserId} (${id}):`, err.message);
     return { synced: false, subscriptions: [] };
   }
 
@@ -238,7 +271,7 @@ export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusine
 
   for (const sub of activeSubs) {
     const planId = sub?.plan?.identifier || '';
-    const catalogItem = KELVIQ_CATALOG[planId];
+    const catalogItem = Object.hasOwn(KELVIQ_CATALOG, planId) ? KELVIQ_CATALOG[planId] : null;
     if (!catalogItem || catalogItem.kind !== 'tool') continue;
 
     activeToolNames.add(normalizeToolName(catalogItem.toolName));
@@ -248,7 +281,7 @@ export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusine
     const endDate = sub?.billingPeriodEndTime || sub?.endDate || sub?.nextInvoiceDate || null;
 
     await activateToolForUser({
-      userId: Number(userId),
+      userId: numericUserId,
       toolName: catalogItem.toolName,
       businessName: fallbackBusinessName,
       planName: catalogItem.name,
@@ -265,7 +298,7 @@ export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusine
       `SELECT tool_name, kelviq_subscription_id
        FROM \`user_databases&businesses\`
        WHERE user_id = ? AND status = 'active' AND kelviq_subscription_id IS NOT NULL`,
-      [Number(userId)]
+      [numericUserId]
     );
 
     let suspendedAny = false;
@@ -273,7 +306,7 @@ export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusine
       const normalizedTool = normalizeToolName(row.tool_name);
       if (!activeSubIds.has(row.kelviq_subscription_id) && !activeToolNames.has(normalizedTool)) {
         await suspendToolForUser({
-          userId: Number(userId),
+          userId: numericUserId,
           toolName: row.tool_name,
           kelviqSubscriptionId: row.kelviq_subscription_id,
         });
@@ -282,10 +315,10 @@ export async function syncCustomerSubscriptionsFromKelviq(userId, fallbackBusine
     }
 
     if (suspendedAny) {
-      await invalidateCustomerCache(userId);
+      await invalidateCustomerCache(id);
     }
   } catch (suspErr) {
-    console.warn(`[KELVIQ SYNC SUSPEND NOTICE] userId=${id}:`, suspErr.message);
+    console.warn(`[KELVIQ SYNC SUSPEND NOTICE] userId=${numericUserId} (${id}):`, suspErr.message);
   }
 
   return {

@@ -61,14 +61,20 @@ if %ERRORLEVEL% neq 0 (
 
 echo.
 echo [1/6] Pulling latest code from GitHub...
+:: Always keep origin URL clean (never persist tokens inside .git/config)
+git remote set-url origin https://github.com/%REPO_OWNER%/%REPO_NAME%.git
+
 if not "%GITHUB_TOKEN%"=="" (
-    git remote set-url origin https://%GITHUB_TOKEN%@github.com/%REPO_OWNER%/%REPO_NAME%.git
+    for /f "usebackq tokens=*" %%h in (`powershell -NoProfile -Command "[Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('x-access-token:' + $env:GITHUB_TOKEN))"`) do set "GIT_AUTH_B64=%%h"
+    git -c "http.extraheader=AUTHORIZATION: basic !GIT_AUTH_B64!" fetch origin %BRANCH%
+    set "FETCH_RC=!ERRORLEVEL!"
+    set "GIT_AUTH_B64="
 ) else (
-    git remote set-url origin https://github.com/%REPO_OWNER%/%REPO_NAME%.git
+    git fetch origin %BRANCH%
+    set "FETCH_RC=!ERRORLEVEL!"
 )
 
-git fetch origin %BRANCH%
-if %ERRORLEVEL% neq 0 (
+if !FETCH_RC! neq 0 (
     echo [ERROR] Failed to fetch from GitHub repository. Verify your token/network.
     pause
     exit /b 1

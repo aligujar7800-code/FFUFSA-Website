@@ -18,8 +18,8 @@ export default function SignUp() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
       return;
     }
     setLoading(true);
@@ -92,7 +92,7 @@ export default function SignUp() {
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <input placeholder="Full name" type="text" value={fullName} onChange={(e) => setFullName(e.target.value)} required className="portal-input" />
           <input placeholder="Work email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required className="portal-input" />
-          <input placeholder="Password (min 6 chars)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required className="portal-input" />
+          <input placeholder="Password (min 8 chars)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required className="portal-input" />
           <button type="submit" className="portal-btn portal-btn--primary" disabled={loading} style={{ marginTop: 6 }}>
             {loading ? 'Creating account...' : 'Create account →'}
           </button>

@@ -73,15 +73,20 @@ if %ERRORLEVEL% neq 0 (
 for /f "tokens=*" %%a in ('git rev-parse --abbrev-ref HEAD 2^>nul') do set "BRANCH=%%a"
 if "%BRANCH%"=="" set "BRANCH=main"
 
-:: Configure remote URL with token from .env if present
-if not "%GITHUB_TOKEN%"=="" (
-    git remote set-url origin https://%GITHUB_TOKEN%@github.com/%REPO_OWNER%/%REPO_NAME%.git
-)
+:: Always keep origin URL clean (never persist tokens inside .git/config)
+git remote set-url origin https://github.com/%REPO_OWNER%/%REPO_NAME%.git
 
 echo.
 echo [3/3] Pulling latest changes and pushing to GitHub (branch: %BRANCH%)...
-git pull --rebase origin %BRANCH%
-git push origin %BRANCH%
+if not "%GITHUB_TOKEN%"=="" (
+    for /f "usebackq tokens=*" %%h in (`powershell -NoProfile -Command "[Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('x-access-token:' + $env:GITHUB_TOKEN))"`) do set "GIT_AUTH_B64=%%h"
+    git -c "http.extraheader=AUTHORIZATION: basic !GIT_AUTH_B64!" pull --rebase origin %BRANCH%
+    git -c "http.extraheader=AUTHORIZATION: basic !GIT_AUTH_B64!" push origin %BRANCH%
+    set "GIT_AUTH_B64="
+) else (
+    git pull --rebase origin %BRANCH%
+    git push origin %BRANCH%
+)
 
 if %ERRORLEVEL% equ 0 (
     echo.

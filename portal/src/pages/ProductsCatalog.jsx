@@ -49,7 +49,6 @@ export default function ProductsCatalog() {
   }, [productId]);
 
   const highlightedTool = (searchParams.get('tool') || '').toLowerCase();
-  const upgradeToken = searchParams.get('upgrade_token') || '';
 
   const [requirementQuery, setRequirementQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -241,12 +240,6 @@ export default function ProductsCatalog() {
             })}
           </div>
         </header>
-
-        {upgradeToken && (
-          <div className="catalog-notice">
-            StoreDude Desktop upgrade session detected. Open <strong>StoreDude</strong> below to activate the Standard cloud plan and sync your store.
-          </div>
-        )}
 
         <div className="catalog-divider" aria-hidden="true" />
 

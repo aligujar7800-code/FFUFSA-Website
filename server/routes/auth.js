@@ -4,28 +4,57 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import pool from '../db/connection.js';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
+import { validateBody, z } from '../middleware/validate.js';
 import {
   sendVerificationEmail,
   sendWeeklyVerificationCodeEmail,
   sendPasswordResetEmail,
 } from '../services/resendService.js';
 import {
+  KELVIQ_CATALOG,
   hasFeature,
   syncCustomerSubscriptionsFromKelviq,
   TOOL_TO_ENTITLEMENT,
+  TOOL_TO_PLAN,
 } from '../services/kelviqService.js';
 import {
   normalizeToolName,
   getTenantDatabaseName,
-  provisionToolDatabase,
+  activateToolForUser,
 } from '../services/toolProvisioner.js';
+import {
+  getJwtSecret,
+  getWeeklyChallengeSecret,
+  generateSixDigitOtp,
+  hashOtp,
+  verifyOtpHash,
+  resolveBaseAppUrl,
+  createRateLimiter,
+} from '../utils/security.js';
 
 const router = express.Router();
 const SESSION_EXPIRY_DAYS = 30;
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) {
-  console.error('[SECURITY WARNING] JWT_SECRET is not configured in .env');
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_WEEKLY_OTP_ATTEMPTS = 5;
+
+const weeklyAttemptCounts = new Map();
+
+function isNonEmptyString(val) {
+  return typeof val === 'string' && val.trim().length > 0;
 }
+
+function ipAccountKey(req) {
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  return rawEmail ? `${ip}:${rawEmail}` : ip;
+}
+
+const signupLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyFn: ipAccountKey });
+const loginLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 20, keyFn: ipAccountKey });
+const otpVerifyLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 15 });
+const otpResendLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 8 });
+const passwordResetLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyFn: ipAccountKey });
+const serviceLoginLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 25, keyFn: ipAccountKey });
 
 function setSessionCookie(res, sessionId) {
   res.cookie('session_token', sessionId, {
@@ -77,18 +106,92 @@ function formatSubscriptionResponse(subscription) {
   };
 }
 
-// 1. Sign Up
-router.post('/signup', async (req, res) => {
+async function issueWeeklyChallenge(user) {
+  const code = generateSixDigitOtp();
+  const codeHash = hashOtp(code);
+  weeklyAttemptCounts.delete(user.id);
+
   try {
-    const { email, password, fullName } = req.body;
-    if (!email || !password || !fullName) {
+    await pool.query(
+      `UPDATE users
+       SET weekly_verification_code = ?,
+           weekly_code_expires_at = DATE_ADD(NOW(), INTERVAL 15 MINUTE),
+           weekly_code_attempts = 0
+       WHERE id = ?`,
+      [codeHash, user.id]
+    );
+  } catch {
+    await pool.query(
+      `UPDATE users
+       SET weekly_verification_code = ?,
+           weekly_code_expires_at = DATE_ADD(NOW(), INTERVAL 15 MINUTE)
+       WHERE id = ?`,
+      [codeHash, user.id]
+    );
+  }
+
+  try {
+    await sendWeeklyVerificationCodeEmail({ to: user.email, fullName: user.full_name, code });
+  } catch (otpErr) {
+    console.error('[WEEKLY OTP DISPATCH NOTICE]', otpErr.message);
+  }
+
+  const challengeToken = jwt.sign(
+    { userId: user.id, purpose: 'weekly_verification' },
+    getWeeklyChallengeSecret(),
+    { expiresIn: '15m' }
+  );
+  const [uName, uDomain] = user.email.split('@');
+  const maskedEmail = `${uName.slice(0, 1)}***@${uDomain}`;
+  return { challengeToken, maskedEmail };
+}
+
+const signupSchema = z
+  .object({
+    fullName: z.string().trim().min(1, 'Full name, email, and password are required.').max(200),
+    email: z.string().trim().email('Please provide a valid email address.').max(255),
+    password: z.string().min(8, 'Password must be at least 8 characters.').max(512),
+  })
+  .passthrough();
+
+const loginSchema = z
+  .object({
+    email: z.string().trim().min(1, 'Email and password are required.').max(255),
+    password: z.string().min(1, 'Email and password are required.').max(512),
+  })
+  .passthrough();
+
+const verifyWeeklyCodeSchema = z
+  .object({
+    challengeToken: z.string().trim().min(1, 'Challenge session and 6-digit code are required.'),
+    code: z.string().trim().min(1, 'Challenge session and 6-digit code are required.').max(32),
+  })
+  .passthrough();
+
+const serviceLoginSchema = z
+  .object({
+    email: z.string().trim().min(1, 'Email and password are required.').max(255),
+    password: z.string().min(1, 'Email and password are required.').max(512),
+    toolName: z.string().max(64).optional(),
+    tool: z.string().max(64).optional(),
+  })
+  .passthrough();
+
+// 1. Sign Up
+router.post('/signup', signupLimiter, validateBody(signupSchema), async (req, res) => {
+  try {
+    const { email, password, fullName } = req.body || {};
+    if (!isNonEmptyString(email) || typeof password !== 'string' || !isNonEmptyString(fullName)) {
       return res.status(400).json({ success: false, error: 'Full name, email, and password are required.' });
     }
 
     const trimmedEmail = email.trim().toLowerCase();
-    const trimmedName = fullName.trim();
-    if (password.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    const trimmedName = fullName.trim().slice(0, 200);
+    if (!trimmedEmail.includes('@') || trimmedEmail.length > 255) {
+      return res.status(400).json({ success: false, error: 'Please provide a valid email address.' });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 8 characters.' });
     }
 
     const [existing] = await pool.query('SELECT id, is_verified FROM users WHERE email = ? LIMIT 1', [trimmedEmail]);
@@ -107,7 +210,7 @@ router.post('/signup', async (req, res) => {
       });
     }
 
-    const salt = await bcrypt.genSalt(10);
+    const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(password, salt);
     const verificationToken = crypto.randomBytes(32).toString('hex');
 
@@ -117,13 +220,13 @@ router.post('/signup', async (req, res) => {
       [trimmedEmail, passwordHash, trimmedName, verificationToken]
     );
 
-    const originUrl = req.headers.origin || process.env.APP_URL || 'https://ffufsa.com';
+    const appUrl = resolveBaseAppUrl(req);
     try {
       await sendVerificationEmail({
         to: trimmedEmail,
         fullName: trimmedName,
         token: verificationToken,
-        appUrl: originUrl,
+        appUrl,
       });
     } catch (mailErr) {
       console.error('[SIGNUP EMAIL NOTICE]', mailErr.message);
@@ -145,7 +248,7 @@ router.post('/signup', async (req, res) => {
 router.get('/verify-email', async (req, res) => {
   try {
     const { token } = req.query;
-    if (!token || typeof token !== 'string') {
+    if (!isNonEmptyString(token)) {
       return res.status(400).json({ success: false, error: 'Verification token is required.' });
     }
 
@@ -195,10 +298,10 @@ router.get('/verify-email', async (req, res) => {
 });
 
 // 1.2 Resend Verification
-router.post('/resend-verification', async (req, res) => {
+router.post('/resend-verification', otpResendLimiter, async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email) {
+    const { email } = req.body || {};
+    if (!isNonEmptyString(email)) {
       return res.status(400).json({ success: false, error: 'Email is required.' });
     }
 
@@ -223,12 +326,12 @@ router.post('/resend-verification', async (req, res) => {
       [token, user.id]
     );
 
-    const originUrl = req.headers.origin || process.env.APP_URL || 'https://ffufsa.com';
+    const appUrl = resolveBaseAppUrl(req);
     await sendVerificationEmail({
       to: user.email,
       fullName: user.full_name,
       token,
-      appUrl: originUrl,
+      appUrl,
     });
 
     return res.status(200).json({ success: true, message: 'A new verification link has been sent to your email.' });
@@ -239,10 +342,10 @@ router.post('/resend-verification', async (req, res) => {
 });
 
 // 2. Log In (Email verification + 7-day weekly 2FA OTP)
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, validateBody(loginSchema), async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
+    const { email, password } = req.body || {};
+    if (!isNonEmptyString(email) || typeof password !== 'string' || !password) {
       return res.status(400).json({ success: false, error: 'Email and password are required.' });
     }
 
@@ -271,31 +374,11 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
     const lastVerifiedTime = user.last_verified_at ? new Date(user.last_verified_at).getTime() : 0;
     const isWeeklyVerificationDue = (Date.now() - lastVerifiedTime) > SEVEN_DAYS_MS;
 
     if (isWeeklyVerificationDue) {
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
-      await pool.query(
-        `UPDATE users SET weekly_verification_code = ?, weekly_code_expires_at = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE id = ?`,
-        [code, user.id]
-      );
-
-      try {
-        await sendWeeklyVerificationCodeEmail({ to: user.email, fullName: user.full_name, code });
-      } catch (otpErr) {
-        console.error('[WEEKLY OTP DISPATCH NOTICE]', otpErr.message);
-      }
-
-      const challengeToken = jwt.sign(
-        { userId: user.id, purpose: 'weekly_verification' },
-        JWT_SECRET,
-        { expiresIn: '15m' }
-      );
-      const [uName, uDomain] = user.email.split('@');
-      const maskedEmail = `${uName.slice(0, 1)}***@${uDomain}`;
-
+      const { challengeToken, maskedEmail } = await issueWeeklyChallenge(user);
       return res.status(200).json({
         success: false,
         requiresWeeklyVerification: true,
@@ -307,7 +390,7 @@ router.post('/login', async (req, res) => {
 
     const sessionId = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + SESSION_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-    const ipAddress = req.ip || req.connection?.remoteAddress || null;
+    const ipAddress = req.ip || req.socket?.remoteAddress || null;
     const userAgent = req.headers['user-agent'] || null;
 
     await pool.query(
@@ -335,7 +418,6 @@ router.post('/login', async (req, res) => {
         createdAt: user.created_at,
         subscription: formatSubscriptionResponse(subscriptions[0] || null),
       },
-      sessionToken: sessionId,
     });
   } catch (err) {
     console.error('[LOGIN ERROR]', err);
@@ -344,49 +426,101 @@ router.post('/login', async (req, res) => {
 });
 
 // 2.1 Verify Weekly Code
-router.post('/verify-weekly-code', async (req, res) => {
+router.post('/verify-weekly-code', otpVerifyLimiter, validateBody(verifyWeeklyCodeSchema), async (req, res) => {
   try {
-    const { challengeToken, code } = req.body;
-    if (!challengeToken || !code) {
+    const { challengeToken, code } = req.body || {};
+    if (!isNonEmptyString(challengeToken) || !isNonEmptyString(code)) {
       return res.status(400).json({ success: false, error: 'Challenge session and 6-digit code are required.' });
     }
 
     let decoded;
     try {
-      decoded = jwt.verify(challengeToken, JWT_SECRET);
+      decoded = jwt.verify(challengeToken.trim(), getWeeklyChallengeSecret());
     } catch {
       return res.status(401).json({ success: false, error: 'Verification session expired. Please enter your password to sign in again.' });
     }
 
-    if (decoded.purpose !== 'weekly_verification') {
+    if (decoded.purpose !== 'weekly_verification' || !decoded.userId) {
       return res.status(400).json({ success: false, error: 'Invalid challenge session.' });
     }
 
-    const [users] = await pool.query(
-      `SELECT id, email, full_name, role, avatar_url, is_verified, weekly_verification_code, weekly_code_expires_at, created_at
-       FROM users WHERE id = ? LIMIT 1`,
-      [decoded.userId]
-    );
+    let users;
+    let hasAttemptsCol = true;
+    try {
+      [users] = await pool.query(
+        `SELECT id, email, full_name, role, avatar_url, is_verified, weekly_verification_code, weekly_code_expires_at, weekly_code_attempts, created_at
+         FROM users WHERE id = ? LIMIT 1`,
+        [decoded.userId]
+      );
+    } catch {
+      hasAttemptsCol = false;
+      [users] = await pool.query(
+        `SELECT id, email, full_name, role, avatar_url, is_verified, weekly_verification_code, weekly_code_expires_at, created_at
+         FROM users WHERE id = ? LIMIT 1`,
+        [decoded.userId]
+      );
+    }
+
     if (users.length === 0) {
       return res.status(404).json({ success: false, error: 'User account not found.' });
     }
 
     const user = users[0];
-    if (!user.weekly_verification_code || String(user.weekly_verification_code).trim() !== String(code).trim()) {
-      return res.status(400).json({ success: false, error: 'Invalid 6-digit code. Please check your email and try again.' });
+    if (!user.weekly_verification_code) {
+      return res.status(400).json({ success: false, error: 'No active verification code. Please click Resend Code.' });
     }
     if (user.weekly_code_expires_at && new Date(user.weekly_code_expires_at) < new Date()) {
+      weeklyAttemptCounts.delete(user.id);
       return res.status(400).json({ success: false, error: 'Verification code has expired. Please click Resend Code.' });
     }
 
+    const priorAttempts = Math.max(Number(user.weekly_code_attempts || 0), weeklyAttemptCounts.get(user.id) || 0);
+    if (priorAttempts >= MAX_WEEKLY_OTP_ATTEMPTS) {
+      weeklyAttemptCounts.delete(user.id);
+      await pool.query(
+        `UPDATE users SET weekly_verification_code = NULL, weekly_code_expires_at = NULL WHERE id = ?`,
+        [user.id]
+      );
+      return res.status(429).json({
+        success: false,
+        error: 'Too many failed verification attempts. Please request a new code.',
+      });
+    }
+
+    const cleanCode = code.trim();
+    if (!verifyOtpHash(cleanCode, user.weekly_verification_code)) {
+      const nextAttempts = priorAttempts + 1;
+      weeklyAttemptCounts.set(user.id, nextAttempts);
+      if (nextAttempts >= MAX_WEEKLY_OTP_ATTEMPTS) {
+        weeklyAttemptCounts.delete(user.id);
+        await pool.query(
+          hasAttemptsCol
+            ? `UPDATE users SET weekly_verification_code = NULL, weekly_code_expires_at = NULL, weekly_code_attempts = ? WHERE id = ?`
+            : `UPDATE users SET weekly_verification_code = NULL, weekly_code_expires_at = NULL WHERE id = ?`,
+          hasAttemptsCol ? [nextAttempts, user.id] : [user.id]
+        );
+        return res.status(429).json({
+          success: false,
+          error: 'Too many failed verification attempts. Please request a new code.',
+        });
+      }
+      if (hasAttemptsCol) {
+        await pool.query(`UPDATE users SET weekly_code_attempts = ? WHERE id = ?`, [nextAttempts, user.id]).catch(() => null);
+      }
+      return res.status(400).json({ success: false, error: 'Invalid 6-digit code. Please check your email and try again.' });
+    }
+
+    weeklyAttemptCounts.delete(user.id);
     await pool.query(
-      `UPDATE users SET is_verified = 1, last_verified_at = NOW(), weekly_verification_code = NULL, weekly_code_expires_at = NULL WHERE id = ?`,
+      hasAttemptsCol
+        ? `UPDATE users SET is_verified = 1, last_verified_at = NOW(), weekly_verification_code = NULL, weekly_code_expires_at = NULL, weekly_code_attempts = 0 WHERE id = ?`
+        : `UPDATE users SET is_verified = 1, last_verified_at = NOW(), weekly_verification_code = NULL, weekly_code_expires_at = NULL WHERE id = ?`,
       [user.id]
     );
 
     const sessionId = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + SESSION_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
-    const ipAddress = req.ip || req.connection?.remoteAddress || null;
+    const ipAddress = req.ip || req.socket?.remoteAddress || null;
     const userAgent = req.headers['user-agent'] || null;
 
     await pool.query(
@@ -414,7 +548,6 @@ router.post('/verify-weekly-code', async (req, res) => {
         createdAt: user.created_at,
         subscription: formatSubscriptionResponse(subscriptions[0] || null),
       },
-      sessionToken: sessionId,
     });
   } catch (err) {
     console.error('[VERIFY WEEKLY CODE ERROR]', err);
@@ -423,18 +556,22 @@ router.post('/verify-weekly-code', async (req, res) => {
 });
 
 // 2.2 Resend Weekly Code
-router.post('/resend-weekly-code', async (req, res) => {
+router.post('/resend-weekly-code', otpResendLimiter, async (req, res) => {
   try {
-    const { challengeToken } = req.body;
-    if (!challengeToken) {
+    const { challengeToken } = req.body || {};
+    if (!isNonEmptyString(challengeToken)) {
       return res.status(400).json({ success: false, error: 'Challenge token is required.' });
     }
 
     let decoded;
     try {
-      decoded = jwt.verify(challengeToken, JWT_SECRET);
+      decoded = jwt.verify(challengeToken.trim(), getWeeklyChallengeSecret());
     } catch {
       return res.status(401).json({ success: false, error: 'Verification session expired. Please log in again.' });
+    }
+
+    if (decoded.purpose !== 'weekly_verification' || !decoded.userId) {
+      return res.status(400).json({ success: false, error: 'Invalid challenge session.' });
     }
 
     const [users] = await pool.query('SELECT id, email, full_name FROM users WHERE id = ? LIMIT 1', [decoded.userId]);
@@ -443,11 +580,22 @@ router.post('/resend-weekly-code', async (req, res) => {
     }
 
     const user = users[0];
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    await pool.query(
-      `UPDATE users SET weekly_verification_code = ?, weekly_code_expires_at = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE id = ?`,
-      [code, user.id]
-    );
+    const code = generateSixDigitOtp();
+    const codeHash = hashOtp(code);
+    weeklyAttemptCounts.delete(user.id);
+
+    try {
+      await pool.query(
+        `UPDATE users SET weekly_verification_code = ?, weekly_code_expires_at = DATE_ADD(NOW(), INTERVAL 15 MINUTE), weekly_code_attempts = 0 WHERE id = ?`,
+        [codeHash, user.id]
+      );
+    } catch {
+      await pool.query(
+        `UPDATE users SET weekly_verification_code = ?, weekly_code_expires_at = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE id = ?`,
+        [codeHash, user.id]
+      );
+    }
+
     await sendWeeklyVerificationCodeEmail({ to: user.email, fullName: user.full_name, code });
 
     return res.status(200).json({ success: true, message: 'A fresh 6-digit code has been sent to your email.' });
@@ -458,10 +606,10 @@ router.post('/resend-weekly-code', async (req, res) => {
 });
 
 // 2.3 Forgot Password
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', passwordResetLimiter, async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email || !email.includes('@')) {
+    const { email } = req.body || {};
+    if (!isNonEmptyString(email) || !email.includes('@')) {
       return res.status(400).json({ success: false, error: 'Please provide a valid email address.' });
     }
 
@@ -480,7 +628,7 @@ router.post('/forgot-password', async (req, res) => {
     );
 
     try {
-      await sendPasswordResetEmail({ to: user.email, fullName: user.full_name, resetToken });
+      await sendPasswordResetEmail({ to: user.email, fullName: user.full_name, resetToken, appUrl: resolveBaseAppUrl(req) });
     } catch (mailErr) {
       console.error('[FORGOT PASSWORD EMAIL NOTICE]', mailErr.message);
     }
@@ -496,13 +644,13 @@ router.post('/forgot-password', async (req, res) => {
 router.get('/verify-reset-token', async (req, res) => {
   try {
     const { token } = req.query;
-    if (!token) {
+    if (!isNonEmptyString(token)) {
       return res.status(400).json({ success: false, valid: false, error: 'Reset token is required.' });
     }
 
     const [users] = await pool.query(
       `SELECT id, email, reset_password_expires_at FROM users WHERE reset_password_token = ? LIMIT 1`,
-      [token]
+      [token.trim()]
     );
     if (users.length === 0) {
       return res.status(400).json({ success: false, valid: false, error: 'Invalid or expired password reset link.' });
@@ -519,10 +667,10 @@ router.get('/verify-reset-token', async (req, res) => {
 });
 
 // 2.5 Reset Password
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', passwordResetLimiter, async (req, res) => {
   try {
-    const { token, newPassword } = req.body;
-    if (!token || !newPassword) {
+    const { token, newPassword } = req.body || {};
+    if (!isNonEmptyString(token) || typeof newPassword !== 'string' || !newPassword) {
       return res.status(400).json({ success: false, error: 'Reset token and new password are required.' });
     }
     if (newPassword.length < 8) {
@@ -531,7 +679,7 @@ router.post('/reset-password', async (req, res) => {
 
     const [users] = await pool.query(
       `SELECT id, reset_password_expires_at FROM users WHERE reset_password_token = ? LIMIT 1`,
-      [token]
+      [token.trim()]
     );
     if (users.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid or expired password reset link.' });
@@ -587,19 +735,21 @@ router.get('/me', requireAuth, async (req, res) => {
 });
 
 // 5. Central Service Login (SSO Authentication for StoreDude, NextChef, Pharma, WeaveMaster)
-router.post('/service-login', async (req, res) => {
+router.post('/service-login', serviceLoginLimiter, validateBody(serviceLoginSchema), async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const rawTool = req.body.toolName || req.body.tool || 'storedude';
+    const { email, password } = req.body || {};
+    const rawTool = typeof req.body?.toolName === 'string'
+      ? req.body.toolName
+      : (typeof req.body?.tool === 'string' ? req.body.tool : 'storedude');
     const cleanTool = normalizeToolName(rawTool);
 
-    if (!email || !password) {
+    if (!isNonEmptyString(email) || typeof password !== 'string' || !password) {
       return res.status(400).json({ success: false, error: 'Email and password are required.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
     const [userRows] = await pool.query(
-      `SELECT id, email, password_hash, full_name, role, is_verified FROM users WHERE email = ? LIMIT 1`,
+      `SELECT id, email, password_hash, full_name, role, is_verified, last_verified_at FROM users WHERE email = ? LIMIT 1`,
       [cleanEmail]
     );
     if (userRows.length === 0) {
@@ -620,26 +770,44 @@ router.post('/service-login', async (req, res) => {
       });
     }
 
+    // Enforce 7-day weekly 2FA check on central SSO login as well
+    const lastVerifiedTime = user.last_verified_at ? new Date(user.last_verified_at).getTime() : 0;
+    if ((Date.now() - lastVerifiedTime) > SEVEN_DAYS_MS) {
+      const { challengeToken, maskedEmail } = await issueWeeklyChallenge(user);
+      return res.status(403).json({
+        success: false,
+        requiresWeeklyVerification: true,
+        code: 'WEEKLY_VERIFICATION_REQUIRED',
+        challengeToken,
+        maskedEmail,
+        message: `Weekly security verification required. A 6-digit code has been sent to ${maskedEmail}. Complete verification on ffufsa.com/login.`,
+      });
+    }
+
     const setupUrl = `https://ffufsa.com/products?tool=${encodeURIComponent(cleanTool)}`;
 
-    // Check Kelviq entitlement (fail-closed) AND sync if active
-    const entFeature = TOOL_TO_ENTITLEMENT[cleanTool];
+    // Reconcile with Kelviq unconditionally (even when hasKelviqAccess is false) so canceled subs suspend stale local rows
+    const entFeature = Object.hasOwn(TOOL_TO_ENTITLEMENT, cleanTool) ? TOOL_TO_ENTITLEMENT[cleanTool] : null;
     let hasKelviqAccess = false;
+    let kelviqSyncResult = { synced: false, subscriptions: [] };
     if (entFeature) {
-      hasKelviqAccess = await hasFeature(user.id, entFeature);
-      if (hasKelviqAccess) {
-        await syncCustomerSubscriptionsFromKelviq(user.id).catch(() => null);
-      }
+      const [entAllowed, syncRes] = await Promise.all([
+        hasFeature(user.id, entFeature),
+        syncCustomerSubscriptionsFromKelviq(user.id).catch(() => ({ synced: false, subscriptions: [] })),
+      ]);
+      hasKelviqAccess = Boolean(entAllowed);
+      kelviqSyncResult = syncRes || { synced: false, subscriptions: [] };
     }
 
     // Look up tool workspace row in ffufsa.user_databases&businesses
+    const sharedDbName = getTenantDatabaseName(user.id, cleanTool);
     const dbPrefix = cleanTool === 'weaving' ? 'weavemaster_' : `${cleanTool}_`;
     const [udbRows] = await pool.query(
-      `SELECT id, user_id, tool_name, database_name, business_name, status, end_date
+      `SELECT id, user_id, tenant_id, tool_name, database_name, business_name, status, end_date, kelviq_subscription_id
        FROM \`user_databases&businesses\`
-       WHERE user_id = ? AND (tool_name = ? OR database_name LIKE ?)
+       WHERE user_id = ? AND (tool_name = ? OR database_name = ? OR database_name LIKE ?)
        ORDER BY id DESC LIMIT 1`,
-      [user.id, cleanTool, `${dbPrefix}%`]
+      [user.id, cleanTool, sharedDbName, `${dbPrefix}%`]
     );
 
     const [subscriptions] = await pool.query(
@@ -669,6 +837,8 @@ router.post('/service-login', async (req, res) => {
         : `${user.full_name}'s Store`)
       : 'My Business';
 
+    let effectiveEndDate = udbRows[0]?.end_date || activeSub?.end_date || null;
+
     if (udbRows.length > 0) {
       const udb = udbRows[0];
       if (!hasKelviqAccess) {
@@ -691,22 +861,47 @@ router.post('/service-login', async (req, res) => {
           });
         }
       }
-      databaseName = udb.database_name;
+      databaseName = sharedDbName;
       businessName = udb.business_name || businessName;
       if (udb.end_date) {
+        effectiveEndDate = udb.end_date;
         subDaysRemaining = Math.ceil((new Date(udb.end_date).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
         subExpiringSoon = subDaysRemaining <= 3 && subDaysRemaining >= 0;
         subExpired = false;
       }
     } else if (hasKelviqAccess) {
-      await provisionToolDatabase({ userId: user.id, toolName: cleanTool, businessName }).catch(() => null);
-      await pool.query(
-        `INSERT IGNORE INTO \`user_databases&businesses\` (user_id, tool_name, database_name, business_name, status)
-         VALUES (?, ?, ?, ?, 'active')`,
-        [user.id, cleanTool, databaseName, businessName]
-      ).catch(() => null);
+      const expectedPlanId = Object.hasOwn(TOOL_TO_PLAN, cleanTool) ? TOOL_TO_PLAN[cleanTool] : null;
+      const matchedKelviqSub = (kelviqSyncResult.subscriptions || []).find(
+        (s) => expectedPlanId && s?.plan?.identifier === expectedPlanId
+      );
+      const catalogItem = expectedPlanId && Object.hasOwn(KELVIQ_CATALOG, expectedPlanId)
+        ? KELVIQ_CATALOG[expectedPlanId]
+        : null;
+      const cycle = String(matchedKelviqSub?.recurrenceType || matchedKelviqSub?.recurrence || 'monthly')
+        .toLowerCase()
+        .includes('year')
+        ? 'yearly'
+        : 'monthly';
+      const syncedEndDate =
+        matchedKelviqSub?.billingPeriodEndTime ||
+        matchedKelviqSub?.endDate ||
+        matchedKelviqSub?.nextInvoiceDate ||
+        null;
+
+      // Persist kelviq_subscription_id & bounded end_date via activateToolForUser (never perpetual end_date=NULL)
+      await activateToolForUser({
+        userId: user.id,
+        toolName: cleanTool,
+        businessName,
+        planName: catalogItem?.name || 'Pro',
+        billingCycle: cycle,
+        endDate: syncedEndDate,
+        kelviqSubscriptionId: matchedKelviqSub?.id || null,
+        priceUsd: catalogItem?.pricesUsd?.[cycle.toUpperCase()] || catalogItem?.pricesUsd?.MONTHLY || 0,
+      }).catch(() => null);
+
+      effectiveEndDate = syncedEndDate || effectiveEndDate;
     } else {
-      // No tool row and no Kelviq entitlement for this tool
       return res.status(403).json({
         success: false,
         error: `You do not have an active ${cleanTool.toUpperCase()} subscription. Please activate it on ffufsa.com/products.`,
@@ -718,15 +913,21 @@ router.post('/service-login', async (req, res) => {
 
     const token = jwt.sign(
       {
+        typ: 'service_access',
         userId: user.id,
+        tenantId: user.id,
         email: user.email,
         fullName: user.full_name,
         role: user.role,
         toolName: cleanTool,
         databaseName,
       },
-      JWT_SECRET,
-      { expiresIn: '30d' }
+      getJwtSecret(),
+      {
+        expiresIn: '30d',
+        issuer: 'ffufsa-sso',
+        audience: cleanTool,
+      }
     );
 
     return res.status(200).json({
@@ -738,6 +939,7 @@ router.post('/service-login', async (req, res) => {
         fullName: user.full_name,
         role: user.role,
       },
+      tenantId: user.id,
       databaseName,
       businessName,
       hasCloudAccess: true,
@@ -746,7 +948,7 @@ router.post('/service-login', async (req, res) => {
         status: subExpired && !hasKelviqAccess ? 'expired' : 'active',
         hasCloudAccess: true,
         startDate: activeSub?.start_date || null,
-        endDate: udbRows[0]?.end_date || activeSub?.end_date || null,
+        endDate: effectiveEndDate,
         daysRemaining: subDaysRemaining,
         isExpiringSoon: subExpiringSoon,
         isExpired: false,
@@ -758,15 +960,52 @@ router.post('/service-login', async (req, res) => {
   }
 });
 
-// 6. Central Verify Token
+// 6. Central Verify Token (rejects weekly_verification tokens & suspended/revoked workspaces)
 router.get('/verify-token', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return res.status(401).json({ success: false, error: 'Bearer token required.' });
     }
-    const token = authHeader.substring(7);
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const token = authHeader.substring(7).trim();
+    const decoded = jwt.verify(token, getJwtSecret());
+
+    if (!decoded || typeof decoded !== 'object' || decoded.purpose === 'weekly_verification') {
+      return res.status(401).json({ success: false, valid: false, error: 'Invalid token type.' });
+    }
+    if (decoded.typ && decoded.typ !== 'service_access') {
+      return res.status(401).json({ success: false, valid: false, error: 'Invalid token type.' });
+    }
+    if (!decoded.userId) {
+      return res.status(401).json({ success: false, valid: false, error: 'Invalid token subject.' });
+    }
+
+    const [users] = await pool.query(
+      'SELECT id, is_verified FROM users WHERE id = ? LIMIT 1',
+      [decoded.userId]
+    );
+    if (users.length === 0 || users[0].is_verified === 0) {
+      return res.status(401).json({ success: false, valid: false, error: 'User account inactive or unverified.' });
+    }
+
+    if (decoded.toolName) {
+      const cleanTool = normalizeToolName(decoded.toolName);
+      const [udbRows] = await pool.query(
+        `SELECT status, end_date
+         FROM \`user_databases&businesses\`
+         WHERE user_id = ? AND tool_name = ?
+         ORDER BY id DESC LIMIT 1`,
+        [decoded.userId, cleanTool]
+      );
+      if (udbRows.length === 0) {
+        return res.status(401).json({ success: false, valid: false, error: 'Workspace access revoked.' });
+      }
+      const ws = udbRows[0];
+      if (ws.status !== 'active' || (ws.end_date && new Date(ws.end_date).getTime() < Date.now())) {
+        return res.status(401).json({ success: false, valid: false, error: 'Workspace suspended or expired.' });
+      }
+    }
+
     return res.status(200).json({ success: true, valid: true, payload: decoded });
   } catch {
     return res.status(401).json({ success: false, valid: false, error: 'Invalid or expired token.' });

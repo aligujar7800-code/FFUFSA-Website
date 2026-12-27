@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import TimeMachineModal from '../components/TimeMachineModal';
 import { openKelviqPortal, startKelviqCheckout } from '../utils/kelviqCheckout';
 import './Dashboard.css';
 
@@ -47,8 +46,6 @@ export default function Dashboard() {
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [renewingTool, setRenewingTool] = useState('');
-  const [timeMachineOpen, setTimeMachineOpen] = useState(false);
-  const [activeDbForTimeMachine, setActiveDbForTimeMachine] = useState('');
 
   useEffect(() => {
     if (!openMenuKey) return;
@@ -73,7 +70,7 @@ export default function Dashboard() {
 
     setLoading(true);
     setErrorMsg('');
-    fetch('/api/time-machine/tools', { credentials: 'include' })
+    fetch('/api/workspaces', { credentials: 'include' })
       .then((r) => r.json())
       .then((data) => {
         if (data.success) setTools(data.databases || []);
@@ -326,18 +323,7 @@ export default function Dashboard() {
                             className="dash-pop-sec-btn"
                             onClick={() => {
                               setOpenMenuKey(null);
-                              setActiveDbForTimeMachine(tool.databaseName);
-                              setTimeMachineOpen(true);
-                            }}
-                          >
-                            Restore
-                          </button>
-                          <button
-                            type="button"
-                            className="dash-pop-sec-btn"
-                            onClick={() => {
-                              setOpenMenuKey(null);
-                              window.location.href = `/api/time-machine/export-json?database=${encodeURIComponent(tool.databaseName)}`;
+                              window.location.href = `/api/workspaces/export-json?database=${encodeURIComponent(tool.databaseName)}`;
                             }}
                           >
                             Export JSON
@@ -352,12 +338,6 @@ export default function Dashboard() {
           </section>
         )}
       </div>
-
-      <TimeMachineModal
-        isOpen={timeMachineOpen}
-        onClose={() => setTimeMachineOpen(false)}
-        initialDatabase={activeDbForTimeMachine}
-      />
     </main>
   );
 }

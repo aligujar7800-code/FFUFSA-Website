@@ -26,15 +26,15 @@ export const BUSINESS_PRODUCTS = [
     businessPlaceholder: 'e.g. Al-Madina Superstore',
     tagline: 'Multi-branch retail & wholesale cloud POS and accounting ERP.',
     description:
-      'Built for retail stores, supermarkets, electronics shops, hardware dealers, and wholesale distributors. Includes FIFO lot costing, customer Khata credit ledgers, barcode scanning, bilingual Urdu/English thermal receipts, double-entry GAAP accounting, and 30-day Time Machine backups.',
+      'Built for retail stores, supermarkets, electronics shops, hardware dealers, and wholesale distributors. Includes FIFO lot costing, customer Khata credit ledgers, barcode scanning, bilingual Urdu/English thermal receipts, double-entry GAAP accounting, and 1-click JSON data export.',
     problemSolved:
       'Eliminates slow manual registers, multi-branch stock mismatches, unverified credit (Khata), and lost profit margins.',
     highlights: [
-      'Isolated cloud database (storedude_user<id>)',
+      'Isolated tenant cloud workspace',
       'Multi-branch real-time inventory sync & central web dashboard',
       'FIFO batch costing, stock expiry alerts & unit conversions',
       'Customer Khata credit ledger & Urdu/English 80mm thermal receipts',
-      'Double-entry general ledger, Cash Book & 30-day Time Machine backups',
+      'Double-entry general ledger, Cash Book & 1-click JSON data export',
     ],
     offlineNote:
       'Need single-PC billing with zero internet? StoreDude Desktop Edition also runs offline locally at zero monthly cost.',
@@ -48,11 +48,11 @@ export const BUSINESS_PRODUCTS = [
         approxPkr: 3000,
         billingLabel: 'per month',
         features: [
-          'Isolated cloud database (storedude_user<id>)',
+          'Isolated tenant cloud workspace',
           'Multi-branch real-time inventory sync & FIFO batch costing',
           'Customer Khata credit ledger & Urdu/English 80mm receipts',
           'Double-entry general ledger, Cash Book & supplier payables',
-          '30-day Time Machine backups & 1-click data export',
+          '1-click JSON data export & automated cloud hosting',
         ],
       },
     ],
@@ -95,11 +95,11 @@ export const BUSINESS_PRODUCTS = [
     problemSolved:
       'Stops missed kitchen tickets, slow dine-in table turnover, delivery rider delays, and manual order errors.',
     highlights: [
-      'Isolated cloud database (nextchef_user<id>)',
+      'Isolated tenant cloud workspace',
       'Live Kitchen Display System (KDS) with live prep timers',
       'Interactive dine-in table map, waiter assignment & split bills',
       'Takeaway queue & delivery rider dispatch with trip timing',
-      'Automated customer WhatsApp alerts, 80mm KOTs & 30-day Time Machine',
+      'Automated customer WhatsApp alerts, 80mm KOTs & 1-click JSON export',
     ],
     plans: [
       {
@@ -111,11 +111,11 @@ export const BUSINESS_PRODUCTS = [
         approxPkr: 5000,
         billingLabel: 'per month',
         features: [
-          'Isolated cloud database (nextchef_user<id>)',
+          'Isolated tenant cloud workspace',
           'Live Kitchen Display System (KDS) with prep timers',
           'Interactive dine-in table map, waiter assignment & split bills',
           'Takeaway queue & delivery rider dispatch tracking',
-          'Automated WhatsApp updates, 80mm KOTs & 30-day Time Machine',
+          'Automated WhatsApp updates, 80mm KOTs & 1-click JSON export',
         ],
       },
     ],
@@ -157,11 +157,11 @@ export const BUSINESS_PRODUCTS = [
     problemSolved:
       'Prevents expired medicine losses, regulatory compliance gaps, narcotics audit errors, and manual FBR invoice submission.',
     highlights: [
-      'Isolated clinical database (pharma_user<id>)',
+      'Isolated clinical cloud workspace',
       'Automated FIFO batch expiry tracking & 90/60/30-day expiry radar',
       'Live FBR fiscal invoice submission with instant QR code printing',
       'Fractional billing across loose tablets, strips, boxes & packs',
-      'Schedule-G narcotics register, drug checks & 30-day Time Machine',
+      'Schedule-G narcotics register, drug checks & 1-click JSON export',
     ],
     plans: [
       {
@@ -173,11 +173,11 @@ export const BUSINESS_PRODUCTS = [
         approxPkr: 3000,
         billingLabel: 'per month',
         features: [
-          'Isolated clinical database (pharma_user<id>)',
+          'Isolated clinical cloud workspace',
           'Automated FIFO batch rotation & 90/60/30-day expiry radar',
           'Live FBR fiscal invoice submission with QR printing',
           'Fractional billing across loose tablets, strips & boxes',
-          'Schedule-G register, interaction checks & 30-day Time Machine',
+          'Schedule-G register, interaction checks & 1-click JSON export',
         ],
       },
     ],
@@ -219,11 +219,11 @@ export const BUSINESS_PRODUCTS = [
     problemSolved:
       'Eliminates loom downtime blind spots, yarn shrinkage discrepancies, beam inventory chaos, and manual Paki Parchi ledgers.',
     highlights: [
-      'Dedicated isolated mill database (weavemaster_user<id>)',
+      'Isolated multi-tenant mill workspace',
       'Shift-by-shift loom shed RPM, pick counter & efficiency analytics',
       'Yarn inventory, warping, sizing sets & beam allocation tracking',
       'Than-wise grey fabric inspection, tare audits & Paki Parchi dispatch',
-      'Full chart of accounts, party ledgers & 30-day Time Machine backups',
+      'Full chart of accounts, party ledgers & 1-click JSON export',
     ],
     plans: [
       {
@@ -235,11 +235,11 @@ export const BUSINESS_PRODUCTS = [
         approxPkr: 15000,
         billingLabel: 'per month',
         features: [
-          'Dedicated isolated mill database (weavemaster_user<id>)',
+          'Isolated multi-tenant mill workspace',
           'Shift-by-shift loom RPM, pick counts & efficiency analytics',
           'Yarn inventory, warping, sizing sets & beam allocation',
           'Than-wise grey fabric inspection, tare audits & Paki Parchi',
-          'Chart of accounts, party ledgers & 30-day Time Machine backups',
+          'Chart of accounts, party ledgers & 1-click JSON export',
         ],
       },
     ],

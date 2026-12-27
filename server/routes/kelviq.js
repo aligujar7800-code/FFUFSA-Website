@@ -1,10 +1,15 @@
 import express from 'express';
+import crypto from 'crypto';
 import pool from '../db/connection.js';
 import { requireAuth } from '../middleware/auth.js';
 import { sendPaymentReceiptEmail } from '../services/resendService.js';
 import { activateToolForUser, normalizeToolName } from '../services/toolProvisioner.js';
+import { resolveBaseAppUrl } from '../utils/security.js';
 import {
   KELVIQ_CATALOG,
+  KELVIQ_CUSTOMER_PREFIX,
+  toKelviqCustomerId,
+  parseFfufsaUserIdFromCustomerId,
   getKelviqClient,
   getKelviqEnvironment,
   ensureKelviqCustomer,
@@ -17,14 +22,28 @@ import {
 } from '../services/kelviqService.js';
 
 const router = express.Router();
+const WEBHOOK_MAX_SKEW_MS = 300 * 1000;
 
-function resolveBaseAppUrl(req) {
-  const configured = (process.env.APP_URL || process.env.FRONTEND_URL || 'https://ffufsa.com').replace(/\/+$/, '');
-  const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
-  if (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
-    return origin;
+export function getCatalogPlan(planIdentifier) {
+  if (typeof planIdentifier !== 'string' || !planIdentifier) return null;
+  return Object.hasOwn(KELVIQ_CATALOG, planIdentifier) ? KELVIQ_CATALOG[planIdentifier] : null;
+}
+
+export function isWebhookTimestampFresh(rawTimestamp, nowMs = Date.now()) {
+  if (rawTimestamp === undefined || rawTimestamp === null) return false;
+  const val = Array.isArray(rawTimestamp) ? rawTimestamp[0] : String(rawTimestamp).trim();
+  if (!val) return false;
+
+  let tsMs = NaN;
+  if (/^\d+(\.\d+)?$/.test(val)) {
+    const num = Number(val);
+    tsMs = num < 1e12 ? num * 1000 : num;
+  } else {
+    tsMs = Date.parse(val);
   }
-  return configured;
+
+  if (!Number.isFinite(tsMs)) return false;
+  return Math.abs(nowMs - tsMs) <= WEBHOOK_MAX_SKEW_MS;
 }
 
 function extractCustomerIdFromPayload(data = {}) {
@@ -33,9 +52,17 @@ function extractCustomerIdFromPayload(data = {}) {
     data?.customerId ||
     data?.customer?.customer_id ||
     data?.customer?.customerId ||
+    data?.metadata?.kelviqCustomerId ||
     data?.metadata?.userId ||
     null
   );
+}
+
+export function isFfufsaWebhookPayload(customerId, metadata = {}) {
+  const rawCust = String(customerId ?? '').trim();
+  if (rawCust.startsWith(KELVIQ_CUSTOMER_PREFIX)) return true;
+  if (metadata && metadata.app === 'ffufsa') return true;
+  return false;
 }
 
 function extractPlanIdentifierFromPayload(data = {}) {
@@ -69,6 +96,12 @@ export async function kelviqWebhookHandler(req, res) {
     return res.status(403).json({ success: false, error: 'Webhook secret not configured.' });
   }
 
+  // Reject stale webhook-timestamp (> 300s skew) to prevent replay attacks
+  if (!isWebhookTimestampFresh(req.headers['webhook-timestamp'])) {
+    console.warn('[KELVIQ WEBHOOK] Rejected stale or missing webhook-timestamp header.');
+    return res.status(403).json({ success: false, error: 'Stale or invalid webhook timestamp.' });
+  }
+
   let event;
   try {
     event = validateEvent(req.body, req.headers, secret);
@@ -85,44 +118,46 @@ export async function kelviqWebhookHandler(req, res) {
   const eventType = String(event.type || event.event_type || 'unknown').trim();
   const data = event.data || event.payload || {};
 
-  // Idempotency check: skip duplicate event IDs
-  if (eventId) {
-    try {
-      const [existing] = await pool.query(
-        `SELECT id FROM kelviq_webhook_events WHERE event_id = ? LIMIT 1`,
-        [eventId]
-      );
-      if (existing.length > 0) {
-        return res.status(200).json({ received: true, duplicate: true });
-      }
-      await pool.query(
-        `INSERT INTO kelviq_webhook_events (event_id, event_type, payload_json) VALUES (?, ?, ?)`,
-        [eventId, eventType, JSON.stringify(event)]
-      );
-    } catch (dbErr) {
-      if (dbErr?.code === 'ER_DUP_ENTRY') {
-        return res.status(200).json({ received: true, duplicate: true });
-      }
-      console.warn('[KELVIQ WEBHOOK IDEMPOTENCY NOTICE]', dbErr.message);
-    }
-  }
-
   const customerId = extractCustomerIdFromPayload(data);
   const planIdentifier = extractPlanIdentifierFromPayload(data);
   const subscriptionId = extractSubscriptionIdFromPayload(data);
   const metadata = data?.metadata || {};
 
-  if (customerId) {
-    await invalidateCustomerCache(customerId);
+  // Shared Kelviq org isolation: ignore events belonging to other apps (e.g. aitoolssystem raw numeric customerIds)
+  if (!isFfufsaWebhookPayload(customerId, metadata)) {
+    return res.status(200).json({ received: true, ignored: true, reason: 'non_ffufsa_customer' });
+  }
+
+  const numericUserId = parseFfufsaUserIdFromCustomerId(customerId)
+    || (metadata?.app === 'ffufsa' && metadata?.userId && /^\d+$/.test(String(metadata.userId)) ? Number(metadata.userId) : null);
+
+  // Idempotency check (fail closed on DB errors so paid webhooks are retried rather than dropped/duplicated)
+  let idempotencyInserted = false;
+  if (eventId) {
+    try {
+      await pool.query(
+        `INSERT INTO kelviq_webhook_events (event_id, event_type, payload_json) VALUES (?, ?, ?)`,
+        [eventId, eventType, JSON.stringify(event)]
+      );
+      idempotencyInserted = true;
+    } catch (dbErr) {
+      if (dbErr?.code === 'ER_DUP_ENTRY') {
+        return res.status(200).json({ received: true, duplicate: true });
+      }
+      console.error('[KELVIQ WEBHOOK IDEMPOTENCY ERROR]', dbErr.message);
+      return res.status(500).json({ success: false, error: 'Webhook idempotency check unavailable.' });
+    }
   }
 
   try {
+    if (customerId) {
+      await invalidateCustomerCache(customerId);
+    }
+
     switch (eventType) {
       case 'checkout.completed': {
-        // TODO: Add any extra analytics, referral, or onboarding notifications on checkout.completed.
         const orderNumber = metadata?.orderNumber || null;
-        const catalogItem = planIdentifier ? KELVIQ_CATALOG[planIdentifier] : null;
-        const numericUserId = customerId && /^\d+$/.test(String(customerId)) ? Number(customerId) : null;
+        const catalogItem = getCatalogPlan(planIdentifier);
 
         if (orderNumber) {
           await pool.query(
@@ -170,27 +205,9 @@ export async function kelviqWebhookHandler(req, res) {
         break;
       }
 
-      case 'subscription.created': {
-        // TODO: Customize welcome onboarding or provisioning hooks for newly created subscriptions.
-        const numericUserId = customerId && /^\d+$/.test(String(customerId)) ? Number(customerId) : null;
-        if (numericUserId) {
-          await syncCustomerSubscriptionsFromKelviq(numericUserId, metadata?.businessName || null);
-        }
-        break;
-      }
-
-      case 'subscription.updated': {
-        // TODO: Handle mid-cycle quantity updates or renewal period extensions here.
-        const numericUserId = customerId && /^\d+$/.test(String(customerId)) ? Number(customerId) : null;
-        if (numericUserId) {
-          await syncCustomerSubscriptionsFromKelviq(numericUserId, metadata?.businessName || null);
-        }
-        break;
-      }
-
+      case 'subscription.created':
+      case 'subscription.updated':
       case 'subscription.plan_changed': {
-        // TODO: Grant/revoke tier-specific resources or notify user when plan changes.
-        const numericUserId = customerId && /^\d+$/.test(String(customerId)) ? Number(customerId) : null;
         if (numericUserId) {
           await syncCustomerSubscriptionsFromKelviq(numericUserId, metadata?.businessName || null);
         }
@@ -198,10 +215,7 @@ export async function kelviqWebhookHandler(req, res) {
       }
 
       case 'subscription.cancelled': {
-        // Fires when the subscription actually ends (not when cancellation is scheduled).
-        // TODO: Add win-back email or offboarding cleanup hooks if needed.
-        const numericUserId = customerId && /^\d+$/.test(String(customerId)) ? Number(customerId) : null;
-        const catalogItem = planIdentifier ? KELVIQ_CATALOG[planIdentifier] : null;
+        const catalogItem = getCatalogPlan(planIdentifier);
         if (numericUserId) {
           await handleToolCancellationFromEvent({
             userId: numericUserId,
@@ -213,8 +227,6 @@ export async function kelviqWebhookHandler(req, res) {
       }
 
       case 'invoice.payment_failed': {
-        // Fires on a failed subscription renewal.
-        // TODO: Send a dunning/payment-retry email prompting the customer to update their card in the Kelviq portal.
         console.warn(`[KELVIQ RENEWAL FAILED] customerId=${customerId}, plan=${planIdentifier}, sub=${subscriptionId}`);
         if (subscriptionId) {
           await pool.query(
@@ -231,6 +243,10 @@ export async function kelviqWebhookHandler(req, res) {
 
     return res.status(200).json({ received: true, eventType });
   } catch (err) {
+    // Delete idempotency row on processing failure so Kelviq retries are not silently dropped as duplicates
+    if (idempotencyInserted && eventId) {
+      await pool.query(`DELETE FROM kelviq_webhook_events WHERE event_id = ?`, [eventId]).catch(() => null);
+    }
     console.error(`[KELVIQ WEBHOOK PROCESS ERROR] (${eventType}):`, err);
     return res.status(500).json({ success: false, error: 'Failed to process webhook event.' });
   }
@@ -254,7 +270,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
       redirect = false,
     } = req.body || {};
 
-    const plan = KELVIQ_CATALOG[planIdentifier];
+    const plan = getCatalogPlan(planIdentifier);
     if (!plan) {
       return res.status(400).json({
         success: false,
@@ -278,7 +294,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
       });
     }
 
-    const customerId = String(req.user.id);
+    const customerId = toKelviqCustomerId(req.user.id);
     await ensureKelviqCustomer({
       customerId,
       email: req.user.email,
@@ -286,7 +302,7 @@ router.post('/checkout', requireAuth, async (req, res) => {
     });
 
     const baseUrl = resolveBaseAppUrl(req);
-    const orderNumber = `KLV-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const orderNumber = `FFU-${Date.now()}-${crypto.randomInt(1000, 10000)}`;
     const successUrl = `${baseUrl}/checkout?status=success&order=${encodeURIComponent(orderNumber)}&plan=${encodeURIComponent(planIdentifier)}`;
     const cancelUrl = `${baseUrl}/checkout?status=cancel&order=${encodeURIComponent(orderNumber)}&plan=${encodeURIComponent(planIdentifier)}`;
     const cleanBusinessName = String(businessName || '').trim().slice(0, 120);
@@ -301,7 +317,9 @@ router.post('/checkout', requireAuth, async (req, res) => {
       successUrl,
       cancelUrl,
       metadata: {
-        userId: customerId,
+        app: 'ffufsa',
+        kelviqCustomerId: customerId,
+        userId: String(req.user.id),
         orderNumber,
         planIdentifier,
         chargePeriod: period,
@@ -359,7 +377,7 @@ router.post('/portal', requireAuth, async (req, res) => {
       return res.status(503).json({ success: false, error: 'Kelviq billing is not configured.' });
     }
 
-    const customerId = String(req.user.id);
+    const customerId = toKelviqCustomerId(req.user.id);
     if (!req.user.email) {
       return res.status(400).json({
         success: false,
@@ -420,13 +438,36 @@ router.get('/session-status/:orderNumber', requireAuth, async (req, res) => {
     }
 
     let order = orders[0];
-    const catalogItem = KELVIQ_CATALOG[order.item_id] || null;
+    const catalogItem = getCatalogPlan(order.item_id);
 
     if (order.payment_status !== 'completed') {
       const syncResult = await syncCustomerSubscriptionsFromKelviq(req.user.id, order.sender_name || null);
-      const matchingSub = (syncResult.subscriptions || []).find(
-        (sub) => sub?.plan?.identifier === order.item_id
+      const subs = syncResult.subscriptions || [];
+
+      // Collect subscription IDs already bound to OTHER completed orders so we never falsely match an older plan
+      const [claimedRows] = await pool.query(
+        `SELECT kelviq_subscription_id FROM orders WHERE user_id = ? AND id != ? AND payment_status = 'completed' AND kelviq_subscription_id IS NOT NULL`,
+        [req.user.id, order.id]
       );
+      const claimedSubIds = new Set(claimedRows.map((r) => r.kelviq_subscription_id));
+      const orderCreatedMs = order.created_at ? new Date(order.created_at).getTime() : 0;
+
+      const matchingSub = subs.find((sub) => {
+        if (!sub) return false;
+        if (order.kelviq_subscription_id && sub.id === order.kelviq_subscription_id) return true;
+        if (order.kelviq_checkout_session_id && sub.checkoutSessionId && sub.checkoutSessionId === order.kelviq_checkout_session_id) {
+          return true;
+        }
+        if (sub.metadata?.orderNumber && sub.metadata.orderNumber === order.order_number) return true;
+        // Fallback only for a newly created unclaimed subscription created at/after this checkout order
+        if (sub.plan?.identifier === order.item_id && sub.id && !claimedSubIds.has(sub.id)) {
+          const subTimeMs = Date.parse(sub.createdOn || sub.startDate || '');
+          if (Number.isFinite(subTimeMs) && orderCreatedMs > 0 && subTimeMs >= orderCreatedMs - 60_000) {
+            return true;
+          }
+        }
+        return false;
+      });
 
       if (matchingSub) {
         await pool.query(
@@ -461,7 +502,7 @@ router.get('/session-status/:orderNumber', requireAuth, async (req, res) => {
 
 router.get('/my-access', requireAuth, async (req, res) => {
   try {
-    const customerId = String(req.user.id);
+    const customerId = toKelviqCustomerId(req.user.id);
     await syncCustomerSubscriptionsFromKelviq(req.user.id).catch(() => null);
 
     const [dbRows] = await pool.query(
